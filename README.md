@@ -23,5 +23,16 @@ Model, reasoning, approval mode, and other options can be configured from the
 command line or web interface.
 
 Solith is inspired by and derived from
-[`pnegahdar/nano`](https://github.com/pnegahdar/nano). Please retain the
-upstream attribution and applicable license notices when redistributing it.
+[`pnegahdar/nano`](https://github.com/pnegahdar/nano). The upstream project was
+released under the MIT License, which Solith retains.
+
+## License
+
+Solith is released under the [MIT License](LICENSE). The license and original
+copyright notice are retained in recognition of the upstream Nano project.
+
+## Author
+
+Robert Buccigrossi, Ph.D.  
+CIO, TCG, Inc.  
+CTO, SkepticCTO LLC
