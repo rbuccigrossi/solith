@@ -31,6 +31,10 @@ command line or web interface.
 Solith is inspired by and derived from
 [`pnegahdar/nano`](https://github.com/pnegahdar/nano) by Parham Negahdar.
 
+## Screenshot
+
+![Screenshot of Solith](/images/screenshot.png)
+
 ## License
 
 Solith is released under the [MIT License](LICENSE.md). The license and original
