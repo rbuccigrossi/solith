@@ -11,7 +11,7 @@ import threading
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Callable, Dict, Iterable, List, Optional
+from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
@@ -369,6 +369,25 @@ def add_usage(total: Dict[str, int], usage: Dict[str, Any]) -> Dict[str, int]:
     return total
 
 
+def collect_tool_outputs(calls: List[Dict[str, Any]], config: AgentConfig,
+                         approve: Optional[Callable[[Dict[str, Any]], Optional[bool]]],
+                         decisions: Optional[List[Optional[bool]]] = None
+                         ) -> Tuple[Optional[List[Dict[str, Any]]], List[Optional[bool]], Optional[int]]:
+    """Resolve a complete function-call batch before sending any outputs."""
+    decisions = list(decisions or [None] * len(calls))
+    if len(decisions) != len(calls):
+        decisions = (decisions + [None] * len(calls))[:len(calls)]
+    for index, call in enumerate(calls):
+        if decisions[index] is not None:
+            continue
+        args = json.loads(call.get("arguments") or "{}")
+        decision = approve(args) if approve else terminal_approval(args, config)
+        if decision is None:
+            return None, decisions, index
+        decisions[index] = bool(decision)
+    return [tool_output(call, bool(decisions[index])) for index, call in enumerate(calls)], decisions, None
+
+
 def run_agent(prompt: Any, previous: Optional[str] = None, config: Optional[AgentConfig] = None,
               on_event: Optional[Callable[[Dict[str, Any]], None]] = None,
               approve: Optional[Callable[[Dict[str, Any]], Optional[bool]]] = None,
@@ -380,10 +399,20 @@ def run_agent(prompt: Any, previous: Optional[str] = None, config: Optional[Agen
     steps = int(resume.get("steps", 0)) if resume else 0
     try:
         if resume:
-            response = stream_response(
-                [tool_output(resume["call"], bool(resume["approved"]))],
-                resume["response_id"], config, on_event,
-            )
+            calls = resume.get("calls") or [resume["call"]]
+            decisions = list(resume.get("decisions", [None] * len(calls)))
+            next_index = int(resume.get("next_index", 0))
+            decisions[next_index] = bool(resume["approved"])
+            outputs, decisions, waiting = collect_tool_outputs(calls, config, approve, decisions)
+            if waiting is not None:
+                return AgentResult(
+                    "approval_required", response_id=resume["response_id"], usage=usage,
+                    reasoning_summary="\n".join(summaries),
+                    pending={"calls": calls, "decisions": decisions, "next_index": waiting,
+                             "response_id": resume["response_id"], "usage": usage,
+                             "summaries": summaries, "steps": steps},
+                )
+            response = stream_response(outputs, resume["response_id"], config, on_event)
         else:
             response = stream_response(prompt, previous, config, on_event)
         while steps < config.max_steps:
@@ -396,18 +425,15 @@ def run_agent(prompt: Any, previous: Optional[str] = None, config: Optional[Agen
             if not calls:
                 return AgentResult("complete", response_text(response), response.get("id"), usage,
                                    "\n".join(summaries))
-            outputs = []
-            for call in calls:
-                args = json.loads(call.get("arguments") or "{}")
-                decision = approve(args) if approve else terminal_approval(args, config)
-                if decision is None:
-                    return AgentResult(
-                        "approval_required", response_id=response.get("id"), usage=usage,
-                        reasoning_summary="\n".join(summaries),
-                        pending={"call": call, "response_id": response.get("id"),
-                                 "usage": usage, "summaries": summaries, "steps": steps},
-                    )
-                outputs.append(tool_output(call, decision))
+            outputs, decisions, waiting = collect_tool_outputs(calls, config, approve)
+            if waiting is not None:
+                return AgentResult(
+                    "approval_required", response_id=response.get("id"), usage=usage,
+                    reasoning_summary="\n".join(summaries),
+                    pending={"calls": calls, "decisions": decisions, "next_index": waiting,
+                             "response_id": response.get("id"), "usage": usage,
+                             "summaries": summaries, "steps": steps},
+                )
             response = stream_response(outputs, response.get("id"), config, on_event)
         return AgentResult("stopped", "stopped: too many tool calls", response.get("id"), usage,
                            "\n".join(summaries))

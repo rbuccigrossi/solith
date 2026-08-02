@@ -47,6 +47,43 @@ class NanoTests(unittest.TestCase):
         self.assertEqual(nano.response_text(response), "done")
         self.assertEqual(nano.reasoning_summary(response), "checked")
 
+    def test_multi_call_approval_resumes_with_every_output(self):
+        calls = [
+            {"type": "function_call", "call_id": "call_1", "name": "execute_shell",
+             "arguments": '{"command":"echo one","description":"run the first harmless command"}'},
+            {"type": "function_call", "call_id": "call_2", "name": "execute_shell",
+             "arguments": '{"command":"echo two","description":"run the second harmless command"}'},
+        ]
+        responses = [
+            {"id": "response-tools", "output": calls, "usage": {"total_tokens": 10}},
+            {"id": "response-final", "output": [{"type": "message", "content": [
+                {"type": "output_text", "text": "finished"}]}], "usage": {"total_tokens": 5}},
+        ]
+        original_stream = nano.stream_response
+        requests = []
+
+        def fake_stream(payload, previous, config, on_event=None):
+            requests.append((payload, previous))
+            return responses.pop(0)
+
+        try:
+            nano.stream_response = fake_stream
+            result = nano.run_agent(
+                "use both tools", config=nano.AgentConfig(),
+                approve=lambda args: True if args["command"] == "echo one" else None,
+            )
+            self.assertEqual(result.status, "approval_required")
+            self.assertEqual(result.pending["decisions"], [True, None])
+            self.assertEqual(len(requests), 1)
+
+            resumed = dict(result.pending, approved=True)
+            result = nano.run_agent("", config=nano.AgentConfig(), resume=resumed,
+                                    approve=lambda args: True)
+            self.assertEqual(result.status, "complete")
+            self.assertEqual([item["call_id"] for item in requests[1][0]], ["call_1", "call_2"])
+        finally:
+            nano.stream_response = original_stream
+
 
 if __name__ == "__main__":
     unittest.main()

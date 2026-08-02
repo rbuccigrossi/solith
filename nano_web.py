@@ -257,8 +257,10 @@ class NanoHandler(BaseHTTPRequestHandler):
             pending_id = uuid.uuid4().hex
             PENDING[pending_id] = {"session_id": session["id"], "config": config,
                                    "state": result.pending}
+            calls = result.pending.get("calls") or [result.pending["call"]]
+            call = calls[result.pending.get("next_index", 0)]
             self.event({"type": "approval_required", "pending_id": pending_id,
-                        "approval": approval_payload(result.pending["call"])})
+                        "approval": approval_payload(call)})
             self.event({"type": "done", "status": "approval_required", "usage": totals})
             return
         if result.status == "complete":
