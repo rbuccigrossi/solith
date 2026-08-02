@@ -18,6 +18,12 @@ python solith.py
 python solith_web.py
 ```
 
+Run the test suite from the project root:
+
+```text
+python -m unittest discover -s tests -v
+```
+
 The default model is `5.6 Luna` with `Light` reasoning and standard speed.
 Model, reasoning, approval mode, and other options can be configured from the
 command line or web interface.

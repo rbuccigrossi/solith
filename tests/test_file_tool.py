@@ -5,7 +5,8 @@ import unittest
 from pathlib import Path
 
 
-SCRIPT = Path(__file__).parent / "skills" / "file-tool" / "scripts" / "file_tool.py"
+PROJECT_ROOT = Path(__file__).parent.parent
+SCRIPT = PROJECT_ROOT / "skills" / "file-tool" / "scripts" / "file_tool.py"
 
 
 class FileToolTests(unittest.TestCase):
@@ -32,7 +33,7 @@ class FileToolTests(unittest.TestCase):
                 self.assertEqual(path.read_bytes(), expected)
 
     def test_skill_has_standard_frontmatter(self):
-        skill = (Path(__file__).parent / "skills" / "file-tool" / "SKILL.md").read_text(encoding="utf-8")
+        skill = (PROJECT_ROOT / "skills" / "file-tool" / "SKILL.md").read_text(encoding="utf-8")
         self.assertTrue(skill.startswith("---\n"))
         self.assertIn("name: file-tool", skill)
         self.assertIn("description:", skill)
