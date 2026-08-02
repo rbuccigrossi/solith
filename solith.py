@@ -24,7 +24,7 @@ except ImportError:  # pragma: no cover - unavailable on some platforms
 ROOT_DIR = Path(__file__).resolve().parent
 SKILLS_DIR = ROOT_DIR / "skills"
 TOOLS_DIR = ROOT_DIR / "tools"
-SESSIONS_FILE = Path(os.getenv("NANO_SESSIONS", str(ROOT_DIR / ".nano_sessions.json")))
+SESSIONS_FILE = Path(os.getenv("SOLITH_SESSIONS", str(ROOT_DIR / ".solith_sessions.json")))
 API_URL = "https://api.openai.com/v1/responses"
 DEFAULT_MODEL = "5.6 Luna"
 API_MODEL_ALIASES = {"5.6 Luna": "gpt-5.6-luna"}
@@ -35,7 +35,7 @@ REASONING_LEVELS = ("Light", "Medium", "Heavy")
 APPROVAL_MODES = ("ask", "all", "deny")
 REASONING_EFFORT = {"Light": "low", "Medium": "medium", "Heavy": "high"}
 SKIP_DIRS = {".git", ".venv", "__pycache__", "node_modules", "venv"}
-MAX_STEPS = int(os.getenv("NANO_MAX_STEPS", "200"))
+MAX_STEPS = int(os.getenv("SOLITH_MAX_STEPS", "200"))
 _TTY = sys.stderr.isatty()
 
 
@@ -138,7 +138,7 @@ def api_key() -> str:
 
 
 def system_message() -> str:
-    return f"""You are Nano, a general-purpose shell agent with one tool: execute_shell.
+    return f"""You are Solith, a general-purpose shell agent with one tool: execute_shell.
 Use it to inspect, edit, install, test, search, automate, and answer.
 Be concise, tenacious, and relentlessly useful. Keep taking shell steps until done or blocked.
 Output short plain-text snippets optimized for terminal reading; no markdown rendering or syntax highlighting.
@@ -481,7 +481,7 @@ def pick_session() -> Dict[str, Any]:
         label = f"{age // 60}m" if age < 3600 else f"{age // 3600}h" if age < 86400 else f"{age // 86400}d"
         print(f"  {color(90, str(index))}  {session.get('label', 'untitled')}  {color(90, label + ' ago')}")
     try:
-        choice = input(f"{color(1, 'nano')}{color(90, '#')} ").strip()
+        choice = input(f"{color(1, 'solith')}{color(90, '#')} ").strip()
     except (EOFError, KeyboardInterrupt):
         print()
         raise SystemExit(0)
@@ -499,10 +499,10 @@ def cli_event(event: Dict[str, Any]) -> None:
 
 
 def repl(previous: Optional[str], label: Optional[str], config: AgentConfig) -> None:
-    print(color(1, "nano") + " repl " + color(90, "(:q quit, :reset reset)"))
+    print(color(1, "solith") + " repl " + color(90, "(:q quit, :reset reset)"))
     while True:
         try:
-            prompt = input(color(36, "nano > ")).strip()
+            prompt = input(color(36, "solith > ")).strip()
         except (EOFError, KeyboardInterrupt):
             print()
             return
@@ -529,11 +529,11 @@ def parse_args(argv: Optional[List[str]] = None) -> argparse.Namespace:
     parser.add_argument("-c", "--continue", dest="continue_session", action="store_true",
                         help="continue the most recent session")
     parser.add_argument("-s", "--session", action="store_true", help="pick a saved session")
-    parser.add_argument("--model", default=os.getenv("NANO_MODEL", DEFAULT_MODEL))
-    parser.add_argument("--reasoning", default=os.getenv("NANO_REASONING", DEFAULT_REASONING),
+    parser.add_argument("--model", default=os.getenv("SOLITH_MODEL", DEFAULT_MODEL))
+    parser.add_argument("--reasoning", default=os.getenv("SOLITH_REASONING", DEFAULT_REASONING),
                         choices=REASONING_LEVELS, type=lambda value: value.title())
-    parser.add_argument("--speed", default=os.getenv("NANO_SPEED", DEFAULT_SPEED))
-    parser.add_argument("--approval", default=os.getenv("NANO_APPROVAL", DEFAULT_APPROVAL),
+    parser.add_argument("--speed", default=os.getenv("SOLITH_SPEED", DEFAULT_SPEED))
+    parser.add_argument("--approval", default=os.getenv("SOLITH_APPROVAL", DEFAULT_APPROVAL),
                         choices=APPROVAL_MODES)
     parser.add_argument("prompt", nargs="*")
     return parser.parse_args(argv)

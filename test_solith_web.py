@@ -7,8 +7,8 @@ import unittest
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
-import nano
-import nano_web
+import solith
+import solith_web
 
 
 class MockResponsesHandler(BaseHTTPRequestHandler):
@@ -39,40 +39,40 @@ class MockResponsesHandler(BaseHTTPRequestHandler):
         self.wfile.flush()
 
 
-class NanoWebTests(unittest.TestCase):
+class SolithWebTests(unittest.TestCase):
     def test_two_messages_complete_and_chat_scrolls(self):
-        old_api_url = nano.API_URL
+        old_api_url = solith.API_URL
         old_key = os.environ.get("OPENAI_API_KEY")
-        old_file = nano_web.WEB_SESSIONS_FILE
+        old_file = solith_web.WEB_SESSIONS_FILE
         with tempfile.TemporaryDirectory() as temp_dir:
-            nano_web.WEB_SESSIONS_FILE = Path(temp_dir) / "sessions.json"
-            nano_web.SESSIONS.clear()
-            nano_web.PENDING.clear()
+            solith_web.WEB_SESSIONS_FILE = Path(temp_dir) / "sessions.json"
+            solith_web.SESSIONS.clear()
+            solith_web.PENDING.clear()
             MockResponsesHandler.calls = 0
             api_server = HTTPServer(("127.0.0.1", 0), MockResponsesHandler)
-            web_server = HTTPServer(("127.0.0.1", 0), nano_web.NanoHandler)
+            web_server = HTTPServer(("127.0.0.1", 0), solith_web.SolithHandler)
             api_thread = threading.Thread(target=api_server.serve_forever)
             web_thread = threading.Thread(target=web_server.serve_forever)
             api_thread.start()
             web_thread.start()
             try:
-                nano.API_URL = f"http://127.0.0.1:{api_server.server_port}/v1/responses"
+                solith.API_URL = f"http://127.0.0.1:{api_server.server_port}/v1/responses"
                 os.environ["OPENAI_API_KEY"] = "test-key"
                 config = {"model": "5.6 Luna", "reasoning": "Light", "approval": "deny"}
                 first = self.post_chat(web_server.server_port, {"prompt": "first", "config": config})
                 self.assertIn(b'"status": "complete"', first)
-                session_id = next(iter(nano_web.SESSIONS))
+                session_id = next(iter(solith_web.SESSIONS))
                 second = self.post_chat(web_server.server_port, {
                     "session_id": session_id, "prompt": "second", "config": config,
                 })
                 self.assertIn(b'"status": "complete"', second)
                 self.assertEqual(MockResponsesHandler.calls, 2)
-                self.assertEqual(len(nano_web.SESSIONS[session_id]["messages"]), 4)
-                self.assertIn("min-height:0", nano_web.HTML)
-                self.assertIn("overflow-y:auto", nano_web.HTML)
-                self.assertIn("function scrollChat()", nano_web.HTML)
-                self.assertIn("insertBefore(d,x.body)", nano_web.HTML)
-                self.assertIn("insertBefore(box,x.body)", nano_web.HTML)
+                self.assertEqual(len(solith_web.SESSIONS[session_id]["messages"]), 4)
+                self.assertIn("min-height:0", solith_web.HTML)
+                self.assertIn("overflow-y:auto", solith_web.HTML)
+                self.assertIn("function scrollChat()", solith_web.HTML)
+                self.assertIn("insertBefore(d,x.body)", solith_web.HTML)
+                self.assertIn("insertBefore(box,x.body)", solith_web.HTML)
             finally:
                 web_server.shutdown()
                 api_server.shutdown()
@@ -80,10 +80,10 @@ class NanoWebTests(unittest.TestCase):
                 api_thread.join()
                 web_server.server_close()
                 api_server.server_close()
-                nano.API_URL = old_api_url
-                nano_web.WEB_SESSIONS_FILE = old_file
-                nano_web.SESSIONS.clear()
-                nano_web.SESSIONS.update(nano_web.load_sessions())
+                solith.API_URL = old_api_url
+                solith_web.WEB_SESSIONS_FILE = old_file
+                solith_web.SESSIONS.clear()
+                solith_web.SESSIONS.update(solith_web.load_sessions())
                 if old_key is None:
                     os.environ.pop("OPENAI_API_KEY", None)
                 else:

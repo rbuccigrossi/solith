@@ -2,16 +2,16 @@ import io
 import os
 import unittest
 
-import nano
+import solith
 
 
-class NanoTests(unittest.TestCase):
+class SolithTests(unittest.TestCase):
     def test_defaults_and_request_options(self):
-        config = nano.AgentConfig()
+        config = solith.AgentConfig()
         self.assertEqual(config.model, "5.6 Luna")
         self.assertEqual(config.reasoning, "Light")
         self.assertEqual(config.speed, "standard")
-        body = nano.request_body("hello", config, "resp_previous")
+        body = solith.request_body("hello", config, "resp_previous")
         self.assertEqual(body["model"], "gpt-5.6-luna")
         self.assertEqual(body["reasoning"]["effort"], "low")
         self.assertEqual(config.speed, "standard")
@@ -19,7 +19,7 @@ class NanoTests(unittest.TestCase):
         self.assertEqual(body["previous_response_id"], "resp_previous")
 
     def test_project_tools_are_on_path(self):
-        self.assertIn(str(nano.TOOLS_DIR), os.environ["PATH"].split(os.pathsep))
+        self.assertIn(str(solith.TOOLS_DIR), os.environ["PATH"].split(os.pathsep))
 
     def test_stream_event_parser(self):
         stream = io.BytesIO(
@@ -27,7 +27,7 @@ class NanoTests(unittest.TestCase):
             b"data: {\"type\": \"response.output_text.delta\", \"delta\": \"hi\"}\n\n"
             b"data: [DONE]\n\n"
         )
-        events = list(nano.iter_events(stream))
+        events = list(solith.iter_events(stream))
         self.assertEqual(events[0]["delta"], "hi")
 
     def test_denied_tool_does_not_execute(self):
@@ -36,7 +36,7 @@ class NanoTests(unittest.TestCase):
             "arguments": '{"command":"this-command-should-not-run",'
                           '"description":"run a harmless test command now"}',
         }
-        result = nano.tool_output(call, False)
+        result = solith.tool_output(call, False)
         self.assertEqual(result["output"], "denied by user")
 
     def test_response_helpers(self):
@@ -44,8 +44,8 @@ class NanoTests(unittest.TestCase):
             "output": [{"type": "message", "content": [{"type": "output_text", "text": "done"}]},
                        {"type": "reasoning", "summary": [{"type": "summary_text", "text": "checked"}]}]
         }
-        self.assertEqual(nano.response_text(response), "done")
-        self.assertEqual(nano.reasoning_summary(response), "checked")
+        self.assertEqual(solith.response_text(response), "done")
+        self.assertEqual(solith.reasoning_summary(response), "checked")
 
     def test_multi_call_approval_resumes_with_every_output(self):
         calls = [
@@ -59,7 +59,7 @@ class NanoTests(unittest.TestCase):
             {"id": "response-final", "output": [{"type": "message", "content": [
                 {"type": "output_text", "text": "finished"}]}], "usage": {"total_tokens": 5}},
         ]
-        original_stream = nano.stream_response
+        original_stream = solith.stream_response
         requests = []
 
         def fake_stream(payload, previous, config, on_event=None):
@@ -67,9 +67,9 @@ class NanoTests(unittest.TestCase):
             return responses.pop(0)
 
         try:
-            nano.stream_response = fake_stream
-            result = nano.run_agent(
-                "use both tools", config=nano.AgentConfig(),
+            solith.stream_response = fake_stream
+            result = solith.run_agent(
+                "use both tools", config=solith.AgentConfig(),
                 approve=lambda args: True if args["command"] == "echo one" else None,
             )
             self.assertEqual(result.status, "approval_required")
@@ -77,12 +77,12 @@ class NanoTests(unittest.TestCase):
             self.assertEqual(len(requests), 1)
 
             resumed = dict(result.pending, approved=True)
-            result = nano.run_agent("", config=nano.AgentConfig(), resume=resumed,
-                                    approve=lambda args: True)
+            result = solith.run_agent("", config=solith.AgentConfig(), resume=resumed,
+                                      approve=lambda args: True)
             self.assertEqual(result.status, "complete")
             self.assertEqual([item["call_id"] for item in requests[1][0]], ["call_1", "call_2"])
         finally:
-            nano.stream_response = original_stream
+            solith.stream_response = original_stream
 
 
 if __name__ == "__main__":

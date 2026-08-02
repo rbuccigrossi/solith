@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""A dependency-free, single-threaded browser UI for nano.py."""
+"""A dependency-free, single-threaded browser UI for solith.py."""
 
 import json
 import threading
@@ -9,12 +9,12 @@ from pathlib import Path
 from typing import Any, Dict, Optional
 from urllib.parse import urlparse
 
-import nano
+import solith
 
 
 HOST = "127.0.0.1"
 PORT = 8765
-WEB_SESSIONS_FILE = nano.ROOT_DIR / ".nano_web_sessions.json"
+WEB_SESSIONS_FILE = solith.ROOT_DIR / ".solith_web_sessions.json"
 PENDING: Dict[str, Dict[str, Any]] = {}
 SESSIONS: Dict[str, Dict[str, Any]] = {}
 SESSIONS_LOCK = threading.Lock()
@@ -51,10 +51,10 @@ def new_session() -> Dict[str, Any]:
         "created": now,
         "updated": now,
         "config": {
-            "model": nano.DEFAULT_MODEL,
-            "reasoning": nano.DEFAULT_REASONING,
-            "speed": nano.DEFAULT_SPEED,
-            "approval": nano.DEFAULT_APPROVAL,
+            "model": solith.DEFAULT_MODEL,
+            "reasoning": solith.DEFAULT_REASONING,
+            "speed": solith.DEFAULT_SPEED,
+            "approval": solith.DEFAULT_APPROVAL,
         },
         "messages": [],
     }
@@ -67,14 +67,14 @@ def session_summary(session: Dict[str, Any]) -> Dict[str, Any]:
     return {key: session.get(key) for key in ("id", "label", "updated", "config")}
 
 
-def config_from_payload(payload: Dict[str, Any], session: Dict[str, Any]) -> nano.AgentConfig:
+def config_from_payload(payload: Dict[str, Any], session: Dict[str, Any]) -> solith.AgentConfig:
     incoming = payload.get("config") or {}
     old = session.get("config") or {}
-    config = nano.AgentConfig(
-        model=str(incoming.get("model", old.get("model", nano.DEFAULT_MODEL))),
-        reasoning=str(incoming.get("reasoning", old.get("reasoning", nano.DEFAULT_REASONING))),
-        speed=str(incoming.get("speed", old.get("speed", nano.DEFAULT_SPEED))),
-        approval_mode=str(incoming.get("approval", old.get("approval", nano.DEFAULT_APPROVAL))),
+    config = solith.AgentConfig(
+        model=str(incoming.get("model", old.get("model", solith.DEFAULT_MODEL))),
+        reasoning=str(incoming.get("reasoning", old.get("reasoning", solith.DEFAULT_REASONING))),
+        speed=str(incoming.get("speed", old.get("speed", solith.DEFAULT_SPEED))),
+        approval_mode=str(incoming.get("approval", old.get("approval", solith.DEFAULT_APPROVAL))),
     )
     session["config"] = {"model": config.model, "reasoning": config.reasoning,
                           "speed": config.speed, "approval": config.approval_mode}
@@ -94,7 +94,7 @@ HTML = r'''<!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Nano</title>
+<title>Solith Agentic Framework</title>
 <style>
 :root{color-scheme:dark;font:15px/1.45 system-ui,sans-serif;--bg:#171717;--panel:#202020;--line:#363636;--muted:#a5a5a5;--accent:#8ab4f8}
 *{box-sizing:border-box}body{margin:0;background:var(--bg);color:#eee;height:100vh;display:flex;overflow:hidden}
@@ -103,13 +103,13 @@ button,input,select{font:inherit;color:inherit}button{border:1px solid var(--lin
 .main{display:flex;flex-direction:column;min-width:0;min-height:0}.top{border-bottom:1px solid var(--line);padding:12px 22px;display:flex;gap:9px;align-items:center;flex-wrap:wrap}.top label{color:var(--muted);font-size:12px}.control{display:flex;align-items:center;gap:5px}input,select{background:#292929;border:1px solid var(--line);border-radius:7px;padding:7px 9px;min-width:120px}.model{min-width:190px}.token{margin-left:auto;color:var(--muted);font-size:12px}.chat{flex:1;min-height:0;overflow-y:auto;padding:28px max(22px,calc((100% - 850px)/2));display:flex;flex-direction:column;gap:18px}.msg{max-width:850px;width:100%;white-space:pre-wrap}.msg.user{align-self:flex-end;background:#2d3d56;border-radius:13px;padding:12px 15px;max-width:680px}.msg .role{color:var(--muted);font-size:12px;margin-bottom:5px}.body{margin:0;font:inherit;white-space:pre-wrap;overflow-wrap:anywhere}.reasoning{margin-top:10px;border-left:2px solid #555;padding-left:10px;color:#aaa;font-size:13px}.approval{margin-top:12px;border:1px solid #806b3b;background:#332d20;border-radius:10px;padding:12px}.approval code{display:block;color:#f0d594;margin:7px 0;white-space:pre-wrap}.approval button{margin-right:7px}.composer{padding:14px max(22px,calc((100% - 850px)/2));border-top:1px solid var(--line);display:flex;gap:8px}.composer textarea{flex:1;resize:none;min-height:46px;max-height:160px;background:#292929;border:1px solid var(--line);border-radius:10px;padding:12px;color:#eee;font:inherit}.empty{color:var(--muted);text-align:center;margin:auto}.error{color:#ff9b9b}.small{font-size:12px;color:var(--muted)}
 @media(max-width:700px){.layout{grid-template-columns:1fr}.side{display:none}.top{padding:10px}.chat,.composer{padding-left:12px;padding-right:12px}.token{width:100%;margin-left:0}}
 </style></head>
-<body><div class="layout"><aside class="side"><div class="brand">nano</div><button class="new" id="new">＋ New chat</button><div class="sessions" id="sessions"></div><div class="hint">Single-thread local UI<br>Tool approval stays in your hands.</div></aside>
-<main class="main"><header class="top"><div class="control"><label for="model">model</label><input id="model" class="model" value="5.6 Luna"></div><div class="control"><label for="reasoning">reasoning</label><select id="reasoning"><option>Light</option><option>Medium</option><option>Heavy</option></select></div><div class="control"><label for="approval">approval</label><select id="approval"><option value="ask">Ask</option><option value="all">All</option><option value="deny">Deny</option></select></div><div class="token" id="tokens">tokens: 0</div></header><section class="chat" id="chat"><div class="empty" id="empty">Start a conversation with Nano.</div></section><form class="composer" id="composer"><textarea id="prompt" placeholder="Message Nano…" autofocus></textarea><button id="send">Send</button></form></main></div>
+<body><div class="layout"><aside class="side"><div class="brand">solith</div><button class="new" id="new">＋ New chat</button><div class="sessions" id="sessions"></div><div class="hint">Single-thread local UI<br>Tool approval stays in your hands.</div></aside>
+<main class="main"><header class="top"><div class="control"><label for="model">model</label><input id="model" class="model" value="5.6 Luna"></div><div class="control"><label for="reasoning">reasoning</label><select id="reasoning"><option>Light</option><option>Medium</option><option>Heavy</option></select></div><div class="control"><label for="approval">approval</label><select id="approval"><option value="ask">Ask</option><option value="all">All</option><option value="deny">Deny</option></select></div><div class="token" id="tokens">tokens: 0</div></header><section class="chat" id="chat"><div class="empty" id="empty">Start a conversation with Solith.</div></section><form class="composer" id="composer"><textarea id="prompt" placeholder="Message Solith…" autofocus></textarea><button id="send">Send</button></form></main></div>
 <script>
 const $=id=>document.getElementById(id);let activeId=null,assistant=null,pendingId=null;
 function esc(s){return String(s??'')}
 function scrollChat(){requestAnimationFrame(()=>{$('chat').scrollTop=$('chat').scrollHeight})}
-function addMessage(role,text=''){if($('empty'))$('empty').remove();const box=document.createElement('article');box.className='msg '+role;const r=document.createElement('div');r.className='role';r.textContent=role==='user'?'You':'Nano';const b=document.createElement('pre');b.className='body';b.textContent=text;box.append(r,b);$('chat').append(box);scrollChat();return {box,body:b}}
+function addMessage(role,text=''){if($('empty'))$('empty').remove();const box=document.createElement('article');box.className='msg '+role;const r=document.createElement('div');r.className='role';r.textContent=role==='user'?'You':'Solith';const b=document.createElement('pre');b.className='body';b.textContent=text;box.append(r,b);$('chat').append(box);scrollChat();return {box,body:b}}
 function showReasoning(x,text){let d=x.box.querySelector('.reasoning');if(!d){d=document.createElement('details');d.className='reasoning';const s=document.createElement('summary');s.textContent='Reasoning summary';d.append(s,document.createElement('div'));x.box.insertBefore(d,x.body)}d.lastChild.textContent+=text;scrollChat()}
 function renderMessage(m){const x=addMessage(m.role,m.content||'');if(m.reasoning)showReasoning(x,m.reasoning);return x}
 function renderSessions(items){$('sessions').replaceChildren(...items.map(s=>{const b=document.createElement('button');b.className='session'+(s.id===activeId?' active':'');b.textContent=s.label||'New chat';b.onclick=()=>openSession(s.id);return b}))}
@@ -117,7 +117,7 @@ async function loadSessions(){const r=await fetch('/api/sessions');renderSession
 async function openSession(id){const r=await fetch('/api/sessions/'+id);const s=await r.json();activeId=id;assistant=null;pendingId=null;$('chat').replaceChildren();s.messages.forEach(renderMessage);$('model').value=s.config.model;$('reasoning').value=s.config.reasoning;$('approval').value=s.config.approval;loadSessions()}
 async function newChat(){const r=await fetch('/api/new',{method:'POST'});const s=await r.json();await openSession(s.id)}
 function startAssistant(){if(!assistant)assistant=addMessage('assistant','');return assistant}
-function showApproval(a){const x=startAssistant();const box=document.createElement('div');box.className='approval';const p=document.createElement('div');p.textContent=a.description||'Nano wants to run a command';const c=document.createElement('code');c.textContent='$ '+a.command;const yes=document.createElement('button');yes.textContent='Approve';const no=document.createElement('button');no.textContent='Deny';yes.onclick=()=>decide(true,box);no.onclick=()=>decide(false,box);box.append(p,c,yes,no);x.box.insertBefore(box,x.body);scrollChat()}
+function showApproval(a){const x=startAssistant();const box=document.createElement('div');box.className='approval';const p=document.createElement('div');p.textContent=a.description||'Solith wants to run a command';const c=document.createElement('code');c.textContent='$ '+a.command;const yes=document.createElement('button');yes.textContent='Approve';const no=document.createElement('button');no.textContent='Deny';yes.onclick=()=>decide(true,box);no.onclick=()=>decide(false,box);box.append(p,c,yes,no);x.box.insertBefore(box,x.body);scrollChat()}
 async function decide(ok,box){box.querySelectorAll('button').forEach(b=>b.disabled=true);await stream('/api/approve',{pending_id:pendingId,approved:ok},false);}
 async function stream(url,payload,newTurn=true){
 if(newTurn){assistant=null;pendingId=null}
@@ -144,8 +144,8 @@ $('new').onclick=newChat;$('prompt').onkeydown=e=>{if(e.key==='Enter'&&!e.shiftK
 </script></body></html>'''
 
 
-class NanoHandler(BaseHTTPRequestHandler):
-    server_version = "NanoWeb/1.0"
+class SolithHandler(BaseHTTPRequestHandler):
+    server_version = "SolithWeb/1.0"
 
     def log_message(self, format: str, *args: Any) -> None:
         return
@@ -233,7 +233,7 @@ class NanoHandler(BaseHTTPRequestHandler):
         pending["state"]["approved"] = bool(payload.get("approved"))
         self.run_turn(session, "", pending["config"], pending["state"])
 
-    def run_turn(self, session: Dict[str, Any], prompt: str, config: nano.AgentConfig,
+    def run_turn(self, session: Dict[str, Any], prompt: str, config: solith.AgentConfig,
                  resume: Optional[Dict[str, Any]]) -> None:
         self.start_events()
         self.event({"type": "session", "session_id": session["id"]})
@@ -241,7 +241,7 @@ class NanoHandler(BaseHTTPRequestHandler):
 
         def emit(event: Dict[str, Any]) -> None:
             if event.get("type") == "usage":
-                nano.add_usage(totals, event.get("usage") or {})
+                solith.add_usage(totals, event.get("usage") or {})
                 event = {**event, "usage": dict(totals)}
             self.event(event)
 
@@ -252,7 +252,7 @@ class NanoHandler(BaseHTTPRequestHandler):
                 return False
             return None
 
-        result = nano.run_agent(prompt, session.get("response_id"), config, emit, approval, resume)
+        result = solith.run_agent(prompt, session.get("response_id"), config, emit, approval, resume)
         if result.status == "approval_required" and result.pending:
             pending_id = uuid.uuid4().hex
             PENDING[pending_id] = {"session_id": session["id"], "config": config,
@@ -283,8 +283,8 @@ def main() -> None:
     parser.add_argument("--host", default=HOST)
     parser.add_argument("--port", type=int, default=PORT)
     args = parser.parse_args()
-    server = HTTPServer((args.host, args.port), NanoHandler)
-    print(f"Nano web listening at http://{args.host}:{args.port}")
+    server = HTTPServer((args.host, args.port), SolithHandler)
+    print(f"Solith web listening at http://{args.host}:{args.port}")
     try:
         server.serve_forever()
     except KeyboardInterrupt:

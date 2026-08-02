@@ -1,4 +1,4 @@
 # Project tools
 
-Put executable helper scripts in this directory. Nano prepends this directory to
+Put executable helper scripts in this directory. Solith prepends this directory to
 the command search path for every shell tool call.
