@@ -1,0 +1,273 @@
+#!/usr/bin/env python3
+"""A dependency-free, single-threaded browser UI for nano.py."""
+
+import json
+import threading
+import uuid
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from pathlib import Path
+from typing import Any, Dict, Optional
+from urllib.parse import urlparse
+
+import nano
+
+
+HOST = "127.0.0.1"
+PORT = 8765
+WEB_SESSIONS_FILE = nano.ROOT_DIR / ".nano_web_sessions.json"
+PENDING: Dict[str, Dict[str, Any]] = {}
+SESSIONS: Dict[str, Dict[str, Any]] = {}
+SESSIONS_LOCK = threading.Lock()
+
+
+def load_sessions() -> Dict[str, Dict[str, Any]]:
+    try:
+        with WEB_SESSIONS_FILE.open(encoding="utf-8") as handle:
+            value = json.load(handle)
+        if isinstance(value, list):
+            return {item["id"]: item for item in value if isinstance(item, dict) and item.get("id")}
+    except (FileNotFoundError, json.JSONDecodeError, OSError):
+        pass
+    return {}
+
+
+SESSIONS.update(load_sessions())
+
+
+def save_sessions() -> None:
+    with SESSIONS_LOCK:
+        WEB_SESSIONS_FILE.parent.mkdir(parents=True, exist_ok=True)
+        ordered = sorted(SESSIONS.values(), key=lambda item: item.get("updated", 0))[-50:]
+        with WEB_SESSIONS_FILE.open("w", encoding="utf-8") as handle:
+            json.dump(ordered, handle, indent=2)
+
+
+def new_session() -> Dict[str, Any]:
+    now = int(__import__("time").time())
+    session = {
+        "id": uuid.uuid4().hex,
+        "label": "New chat",
+        "response_id": None,
+        "created": now,
+        "updated": now,
+        "config": {
+            "model": nano.DEFAULT_MODEL,
+            "reasoning": nano.DEFAULT_REASONING,
+            "speed": nano.DEFAULT_SPEED,
+            "approval": nano.DEFAULT_APPROVAL,
+        },
+        "messages": [],
+    }
+    SESSIONS[session["id"]] = session
+    save_sessions()
+    return session
+
+
+def session_summary(session: Dict[str, Any]) -> Dict[str, Any]:
+    return {key: session.get(key) for key in ("id", "label", "updated", "config")}
+
+
+def config_from_payload(payload: Dict[str, Any], session: Dict[str, Any]) -> nano.AgentConfig:
+    incoming = payload.get("config") or {}
+    old = session.get("config") or {}
+    config = nano.AgentConfig(
+        model=str(incoming.get("model", old.get("model", nano.DEFAULT_MODEL))),
+        reasoning=str(incoming.get("reasoning", old.get("reasoning", nano.DEFAULT_REASONING))),
+        speed=str(incoming.get("speed", old.get("speed", nano.DEFAULT_SPEED))),
+        approval_mode=str(incoming.get("approval", old.get("approval", nano.DEFAULT_APPROVAL))),
+    )
+    session["config"] = {"model": config.model, "reasoning": config.reasoning,
+                          "speed": config.speed, "approval": config.approval_mode}
+    return config
+
+
+def approval_payload(call: Dict[str, Any]) -> Dict[str, Any]:
+    try:
+        args = json.loads(call.get("arguments") or "{}")
+    except json.JSONDecodeError:
+        args = {"command": "(invalid tool arguments)"}
+    return {"command": args.get("command", ""), "description": args.get("description", ""),
+            "cwd": args.get("cwd"), "timeout": args.get("timeout"), "env": args.get("env")}
+
+
+HTML = r'''<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Nano</title>
+<style>
+:root{color-scheme:dark;font:15px/1.45 system-ui,sans-serif;--bg:#171717;--panel:#202020;--line:#363636;--muted:#a5a5a5;--accent:#8ab4f8}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:#eee;height:100vh;display:flex;overflow:hidden}
+button,input,select{font:inherit;color:inherit}button{border:1px solid var(--line);background:#292929;border-radius:8px;padding:9px 12px;cursor:pointer}button:hover{background:#353535}
+.layout{display:grid;grid-template-columns:260px 1fr;width:100%}.side{background:var(--panel);border-right:1px solid var(--line);padding:16px;display:flex;flex-direction:column;gap:14px}.brand{font-size:20px;font-weight:650;letter-spacing:.02em}.new{width:100%;text-align:left}.sessions{overflow:auto;display:flex;flex-direction:column;gap:4px}.session{border:0;background:transparent;text-align:left;color:#ddd;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.session.active{background:#353535}.hint{color:var(--muted);font-size:12px;margin-top:auto}
+.main{display:flex;flex-direction:column;min-width:0}.top{border-bottom:1px solid var(--line);padding:12px 22px;display:flex;gap:9px;align-items:center;flex-wrap:wrap}.top label{color:var(--muted);font-size:12px}.control{display:flex;align-items:center;gap:5px}input,select{background:#292929;border:1px solid var(--line);border-radius:7px;padding:7px 9px;min-width:120px}.model{min-width:190px}.token{margin-left:auto;color:var(--muted);font-size:12px}.chat{flex:1;overflow:auto;padding:28px max(22px,calc((100% - 850px)/2));display:flex;flex-direction:column;gap:18px}.msg{max-width:850px;width:100%;white-space:pre-wrap}.msg.user{align-self:flex-end;background:#2d3d56;border-radius:13px;padding:12px 15px;max-width:680px}.msg .role{color:var(--muted);font-size:12px;margin-bottom:5px}.body{margin:0;font:inherit;white-space:pre-wrap;overflow-wrap:anywhere}.reasoning{margin-top:10px;border-left:2px solid #555;padding-left:10px;color:#aaa;font-size:13px}.approval{margin-top:12px;border:1px solid #806b3b;background:#332d20;border-radius:10px;padding:12px}.approval code{display:block;color:#f0d594;margin:7px 0;white-space:pre-wrap}.approval button{margin-right:7px}.composer{padding:14px max(22px,calc((100% - 850px)/2));border-top:1px solid var(--line);display:flex;gap:8px}.composer textarea{flex:1;resize:none;min-height:46px;max-height:160px;background:#292929;border:1px solid var(--line);border-radius:10px;padding:12px;color:#eee;font:inherit}.empty{color:var(--muted);text-align:center;margin:auto}.error{color:#ff9b9b}.small{font-size:12px;color:var(--muted)}
+@media(max-width:700px){.layout{grid-template-columns:1fr}.side{display:none}.top{padding:10px}.chat,.composer{padding-left:12px;padding-right:12px}.token{width:100%;margin-left:0}}
+</style></head>
+<body><div class="layout"><aside class="side"><div class="brand">nano</div><button class="new" id="new">＋ New chat</button><div class="sessions" id="sessions"></div><div class="hint">Single-thread local UI<br>Tool approval stays in your hands.</div></aside>
+<main class="main"><header class="top"><div class="control"><label for="model">model</label><input id="model" class="model" value="5.6 Luna"></div><div class="control"><label for="reasoning">reasoning</label><select id="reasoning"><option>Light</option><option>Medium</option><option>Heavy</option></select></div><div class="control"><label for="approval">approval</label><select id="approval"><option value="ask">Ask</option><option value="all">All</option><option value="deny">Deny</option></select></div><div class="token" id="tokens">tokens: 0</div></header><section class="chat" id="chat"><div class="empty" id="empty">Start a conversation with Nano.</div></section><form class="composer" id="composer"><textarea id="prompt" placeholder="Message Nano…" autofocus></textarea><button id="send">Send</button></form></main></div>
+<script>
+const $=id=>document.getElementById(id);let activeId=null,assistant=null,pendingId=null;
+function esc(s){return String(s??'')}
+function addMessage(role,text=''){if($('empty'))$('empty').remove();const box=document.createElement('article');box.className='msg '+role;const r=document.createElement('div');r.className='role';r.textContent=role==='user'?'You':'Nano';const b=document.createElement('pre');b.className='body';b.textContent=text;box.append(r,b);$('chat').append(box);$('chat').scrollTop=$('chat').scrollHeight;return {box,body:b}}
+function renderMessage(m){const x=addMessage(m.role,m.content||'');if(m.reasoning){const d=document.createElement('details');d.className='reasoning';const s=document.createElement('summary');s.textContent='Reasoning summary';const p=document.createElement('div');p.textContent=m.reasoning;d.append(s,p);x.box.append(d)}return x}
+function renderSessions(items){$('sessions').replaceChildren(...items.map(s=>{const b=document.createElement('button');b.className='session'+(s.id===activeId?' active':'');b.textContent=s.label||'New chat';b.onclick=()=>openSession(s.id);return b}))}
+async function loadSessions(){const r=await fetch('/api/sessions');renderSessions(await r.json())}
+async function openSession(id){const r=await fetch('/api/sessions/'+id);const s=await r.json();activeId=id;assistant=null;pendingId=null;$('chat').replaceChildren();s.messages.forEach(renderMessage);$('model').value=s.config.model;$('reasoning').value=s.config.reasoning;$('approval').value=s.config.approval;loadSessions()}
+async function newChat(){const r=await fetch('/api/new',{method:'POST'});const s=await r.json();await openSession(s.id)}
+function startAssistant(){if(!assistant)assistant=addMessage('assistant','');return assistant}
+function showApproval(a){const x=startAssistant();const box=document.createElement('div');box.className='approval';const p=document.createElement('div');p.textContent=a.description||'Nano wants to run a command';const c=document.createElement('code');c.textContent='$ '+a.command;const yes=document.createElement('button');yes.textContent='Approve';const no=document.createElement('button');no.textContent='Deny';yes.onclick=()=>decide(true,box);no.onclick=()=>decide(false,box);box.append(p,c,yes,no);x.box.append(box);$('chat').scrollTop=$('chat').scrollHeight}
+async function decide(ok,box){box.querySelectorAll('button').forEach(b=>b.disabled=true);await stream('/api/approve',{pending_id:pendingId,approved:ok},false);}
+async function stream(url,payload,newTurn=true){if(newTurn){assistant=null;pendingId=null} $('send').disabled=true;let response=await fetch(url,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});if(!response.body){$('send').disabled=false;return}let reader=response.body.getReader(),decoder=new TextDecoder(),buffer='';function handle(block){const line=block.split('\n').find(x=>x.startsWith('data:'));if(!line)return;const e=JSON.parse(line.slice(5));if(e.type==='session'){activeId=e.session_id;loadSessions()}else if(e.type==='text_delta'){startAssistant().body.textContent+=e.text}else if(e.type==='reasoning_delta'){const x=startAssistant();let d=x.box.querySelector('.reasoning');if(!d){d=document.createElement('details');d.className='reasoning';const s=document.createElement('summary');s.textContent='Reasoning summary';d.append(s,document.createElement('div'));x.box.append(d)}d.lastChild.textContent+=e.text}else if(e.type==='usage'){$('tokens').textContent='tokens: '+(e.usage.total_tokens||0)}else if(e.type==='approval_required'){pendingId=e.pending_id;showApproval(e.approval)}else if(e.type==='done'){if(e.answer&&!assistant)startAssistant().body.textContent=e.answer;if(e.status==='error'){const x=startAssistant();x.body.classList.add('error');x.body.textContent=e.error||'Request failed'}if(e.reasoning&&!assistant)startAssistant();if(e.usage)$('tokens').textContent='tokens: '+(e.usage.total_tokens||0);loadSessions()}}while(true){const q=await reader.read();if(q.done)break;buffer+=decoder.decode(q.value,{stream:true});let parts=buffer.split('\n\n');buffer=parts.pop();parts.forEach(handle)}$('send').disabled=false;$('prompt').focus()}
+$('composer').onsubmit=e=>{e.preventDefault();const p=$('prompt').value.trim();if(!p)return;addMessage('user',p);$('prompt').value='';stream('/api/chat',{session_id:activeId,prompt:p,config:{model:$('model').value,reasoning:$('reasoning').value,approval:$('approval').value,speed:'standard'}})};
+$('new').onclick=newChat;$('prompt').onkeydown=e=>{if(e.key==='Enter'&&!e.shiftKey){e.preventDefault();$('composer').requestSubmit()}};loadSessions();
+</script></body></html>'''
+
+
+class NanoHandler(BaseHTTPRequestHandler):
+    server_version = "NanoWeb/1.0"
+
+    def log_message(self, format: str, *args: Any) -> None:
+        return
+
+    def send_json(self, value: Any, status: int = 200) -> None:
+        body = json.dumps(value).encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def read_json(self) -> Dict[str, Any]:
+        length = int(self.headers.get("Content-Length", "0"))
+        value = json.loads(self.rfile.read(length) or b"{}")
+        return value if isinstance(value, dict) else {}
+
+    def start_events(self) -> None:
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+        self.send_header("Cache-Control", "no-cache")
+        self.send_header("Connection", "keep-alive")
+        self.end_headers()
+
+    def event(self, value: Dict[str, Any]) -> None:
+        self.wfile.write(f"data: {json.dumps(value)}\n\n".encode("utf-8"))
+        self.wfile.flush()
+
+    def do_GET(self) -> None:
+        path = urlparse(self.path).path
+        if path == "/":
+            body = HTML.encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+        elif path == "/api/sessions":
+            items = sorted(SESSIONS.values(), key=lambda item: item.get("updated", 0), reverse=True)
+            self.send_json([session_summary(item) for item in items])
+        elif path.startswith("/api/sessions/"):
+            session = SESSIONS.get(path.rsplit("/", 1)[-1])
+            self.send_json(session or {"error": "session not found"}, 200 if session else 404)
+        else:
+            self.send_json({"error": "not found"}, 404)
+
+    def do_POST(self) -> None:
+        path = urlparse(self.path).path
+        try:
+            if path == "/api/new":
+                self.send_json(session_summary(new_session()))
+            elif path == "/api/chat":
+                self.chat(self.read_json())
+            elif path == "/api/approve":
+                self.approve(self.read_json())
+            else:
+                self.send_json({"error": "not found"}, 404)
+        except (ValueError, json.JSONDecodeError) as error:
+            self.send_json({"error": str(error)}, 400)
+
+    def chat(self, payload: Dict[str, Any]) -> None:
+        session = SESSIONS.get(payload.get("session_id")) or new_session()
+        prompt = str(payload.get("prompt", "")).strip()
+        if not prompt:
+            self.send_json({"error": "prompt is required"}, 400)
+            return
+        config = config_from_payload(payload, session)
+        session["messages"].append({"role": "user", "content": prompt})
+        session["label"] = prompt[:80]
+        session["updated"] = int(__import__("time").time())
+        save_sessions()
+        self.run_turn(session, prompt, config, None)
+
+    def approve(self, payload: Dict[str, Any]) -> None:
+        pending_id = payload.get("pending_id")
+        pending = PENDING.pop(pending_id, None)
+        if not pending:
+            self.send_json({"error": "approval request expired"}, 404)
+            return
+        session = SESSIONS.get(pending["session_id"])
+        if not session:
+            self.send_json({"error": "session not found"}, 404)
+            return
+        pending["state"]["approved"] = bool(payload.get("approved"))
+        self.run_turn(session, "", pending["config"], pending["state"])
+
+    def run_turn(self, session: Dict[str, Any], prompt: str, config: nano.AgentConfig,
+                 resume: Optional[Dict[str, Any]]) -> None:
+        self.start_events()
+        self.event({"type": "session", "session_id": session["id"]})
+        totals: Dict[str, int] = dict(resume.get("usage", {})) if resume else {}
+
+        def emit(event: Dict[str, Any]) -> None:
+            if event.get("type") == "usage":
+                nano.add_usage(totals, event.get("usage") or {})
+                event = {**event, "usage": dict(totals)}
+            self.event(event)
+
+        def approval(args: Dict[str, Any]) -> Optional[bool]:
+            if config.approval_mode == "all":
+                return True
+            if config.approval_mode == "deny":
+                return False
+            return None
+
+        result = nano.run_agent(prompt, session.get("response_id"), config, emit, approval, resume)
+        if result.status == "approval_required" and result.pending:
+            pending_id = uuid.uuid4().hex
+            PENDING[pending_id] = {"session_id": session["id"], "config": config,
+                                   "state": result.pending}
+            self.event({"type": "approval_required", "pending_id": pending_id,
+                        "approval": approval_payload(result.pending["call"])})
+            self.event({"type": "done", "status": "approval_required", "usage": totals})
+            return
+        if result.status == "complete":
+            session["response_id"] = result.response_id
+            session["updated"] = int(__import__("time").time())
+            session["messages"].append({"role": "assistant", "content": result.answer,
+                                        "reasoning": result.reasoning_summary,
+                                        "usage": result.usage})
+            save_sessions()
+            self.event({"type": "done", "status": "complete", "answer": result.answer,
+                        "reasoning": result.reasoning_summary, "usage": result.usage})
+            return
+        self.event({"type": "done", "status": result.status, "error": result.error or result.answer,
+                    "usage": result.usage})
+
+
+def main() -> None:
+    import argparse
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--host", default=HOST)
+    parser.add_argument("--port", type=int, default=PORT)
+    args = parser.parse_args()
+    server = HTTPServer((args.host, args.port), NanoHandler)
+    print(f"Nano web listening at http://{args.host}:{args.port}")
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        print()
+    finally:
+        server.server_close()
+
+
+if __name__ == "__main__":
+    main()

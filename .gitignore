@@ -1,0 +1,4 @@
+__pycache__/
+*.py[cod]
+.nano_sessions.json
+.nano_web_sessions.json
