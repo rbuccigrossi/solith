@@ -34,7 +34,7 @@ released under the MIT License, which Solith retains.
 
 ## License
 
-Solith is released under the [MIT License](LICENSE). The license and original
+Solith is released under the [MIT License](LICENSE.md). The license and original
 copyright notice are retained in recognition of the upstream Nano project.
 
 ## Author
