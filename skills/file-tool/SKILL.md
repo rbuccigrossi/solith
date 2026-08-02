@@ -1,3 +1,8 @@
+---
+name: file-tool
+description: Inspect and edit UTF-8 text files with line-aware operations. Use when reviewing, searching, or making precise text-file changes.
+---
+
 # File tool
 
 Use `python skills/file-tool/scripts/file_tool.py` for simple cross-platform text-file inspection and editing.

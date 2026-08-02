@@ -8,6 +8,8 @@ def line_text(value, lines):
   if line.endswith(chr(13)+chr(10)): return value + chr(13)+chr(10)
   if line.endswith((chr(10), chr(13))): return value + line[-1]
  return value + chr(10)
+def has_final_newline(lines):
+ return bool(lines) and lines[-1].endswith((chr(10), chr(13)))
 def main():
  a=argparse.ArgumentParser(description="Inspect and edit text files");s=a.add_subparsers(dest="op",required=True)
  for n in ("info","view","search","replace","edit-lines","insert-lines","delete-lines","copy"):
@@ -28,7 +30,7 @@ def main():
   i=int(x.args[0])-1;j=int(x.args[1]) if x.op!="insert-lines" else i
   if x.op=="delete-lines":del q[i:j]
   elif x.op=="insert-lines":q[i:i]=[line_text(x.args[1],q)]
-  else:q[i:j]=[line_text(x.args[2],q[i:j] or q)]
+  else:q[i:j]=[line_text(x.args[2],q[i:j] or q)] if has_final_newline(q) or j<len(q) else [x.args[2]]
   t="".join(q)
  with open(p,"w",encoding="utf-8",newline="") as f:f.write(t)
  print(f"Updated {p}")
