@@ -70,6 +70,9 @@ class NanoWebTests(unittest.TestCase):
                 self.assertEqual(len(nano_web.SESSIONS[session_id]["messages"]), 4)
                 self.assertIn("min-height:0", nano_web.HTML)
                 self.assertIn("overflow-y:auto", nano_web.HTML)
+                self.assertIn("function scrollChat()", nano_web.HTML)
+                self.assertIn("insertBefore(d,x.body)", nano_web.HTML)
+                self.assertIn("insertBefore(box,x.body)", nano_web.HTML)
             finally:
                 web_server.shutdown()
                 api_server.shutdown()

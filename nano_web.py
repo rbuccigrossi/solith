@@ -108,14 +108,16 @@ button,input,select{font:inherit;color:inherit}button{border:1px solid var(--lin
 <script>
 const $=id=>document.getElementById(id);let activeId=null,assistant=null,pendingId=null;
 function esc(s){return String(s??'')}
-function addMessage(role,text=''){if($('empty'))$('empty').remove();const box=document.createElement('article');box.className='msg '+role;const r=document.createElement('div');r.className='role';r.textContent=role==='user'?'You':'Nano';const b=document.createElement('pre');b.className='body';b.textContent=text;box.append(r,b);$('chat').append(box);$('chat').scrollTop=$('chat').scrollHeight;return {box,body:b}}
-function renderMessage(m){const x=addMessage(m.role,m.content||'');if(m.reasoning){const d=document.createElement('details');d.className='reasoning';const s=document.createElement('summary');s.textContent='Reasoning summary';const p=document.createElement('div');p.textContent=m.reasoning;d.append(s,p);x.box.append(d)}return x}
+function scrollChat(){requestAnimationFrame(()=>{$('chat').scrollTop=$('chat').scrollHeight})}
+function addMessage(role,text=''){if($('empty'))$('empty').remove();const box=document.createElement('article');box.className='msg '+role;const r=document.createElement('div');r.className='role';r.textContent=role==='user'?'You':'Nano';const b=document.createElement('pre');b.className='body';b.textContent=text;box.append(r,b);$('chat').append(box);scrollChat();return {box,body:b}}
+function showReasoning(x,text){let d=x.box.querySelector('.reasoning');if(!d){d=document.createElement('details');d.className='reasoning';const s=document.createElement('summary');s.textContent='Reasoning summary';d.append(s,document.createElement('div'));x.box.insertBefore(d,x.body)}d.lastChild.textContent+=text;scrollChat()}
+function renderMessage(m){const x=addMessage(m.role,m.content||'');if(m.reasoning)showReasoning(x,m.reasoning);return x}
 function renderSessions(items){$('sessions').replaceChildren(...items.map(s=>{const b=document.createElement('button');b.className='session'+(s.id===activeId?' active':'');b.textContent=s.label||'New chat';b.onclick=()=>openSession(s.id);return b}))}
 async function loadSessions(){const r=await fetch('/api/sessions');renderSessions(await r.json())}
 async function openSession(id){const r=await fetch('/api/sessions/'+id);const s=await r.json();activeId=id;assistant=null;pendingId=null;$('chat').replaceChildren();s.messages.forEach(renderMessage);$('model').value=s.config.model;$('reasoning').value=s.config.reasoning;$('approval').value=s.config.approval;loadSessions()}
 async function newChat(){const r=await fetch('/api/new',{method:'POST'});const s=await r.json();await openSession(s.id)}
 function startAssistant(){if(!assistant)assistant=addMessage('assistant','');return assistant}
-function showApproval(a){const x=startAssistant();const box=document.createElement('div');box.className='approval';const p=document.createElement('div');p.textContent=a.description||'Nano wants to run a command';const c=document.createElement('code');c.textContent='$ '+a.command;const yes=document.createElement('button');yes.textContent='Approve';const no=document.createElement('button');no.textContent='Deny';yes.onclick=()=>decide(true,box);no.onclick=()=>decide(false,box);box.append(p,c,yes,no);x.box.append(box);$('chat').scrollTop=$('chat').scrollHeight}
+function showApproval(a){const x=startAssistant();const box=document.createElement('div');box.className='approval';const p=document.createElement('div');p.textContent=a.description||'Nano wants to run a command';const c=document.createElement('code');c.textContent='$ '+a.command;const yes=document.createElement('button');yes.textContent='Approve';const no=document.createElement('button');no.textContent='Deny';yes.onclick=()=>decide(true,box);no.onclick=()=>decide(false,box);box.append(p,c,yes,no);x.box.insertBefore(box,x.body);scrollChat()}
 async function decide(ok,box){box.querySelectorAll('button').forEach(b=>b.disabled=true);await stream('/api/approve',{pending_id:pendingId,approved:ok},false);}
 async function stream(url,payload,newTurn=true){
 if(newTurn){assistant=null;pendingId=null}
@@ -127,11 +129,11 @@ function handle(block){
  const line=block.split('\n').find(x=>x.startsWith('data:'));if(!line)return;
  const e=JSON.parse(line.slice(5));
  if(e.type==='session'){activeId=e.session_id;loadSessions()}
- else if(e.type==='text_delta'){startAssistant().body.textContent+=e.text}
- else if(e.type==='reasoning_delta'){const x=startAssistant();let d=x.box.querySelector('.reasoning');if(!d){d=document.createElement('details');d.className='reasoning';const s=document.createElement('summary');s.textContent='Reasoning summary';d.append(s,document.createElement('div'));x.box.append(d)}d.lastChild.textContent+=e.text}
+ else if(e.type==='text_delta'){startAssistant().body.textContent+=e.text;scrollChat()}
+ else if(e.type==='reasoning_delta'){showReasoning(startAssistant(),e.text)}
  else if(e.type==='usage'){$('tokens').textContent='tokens: '+(e.usage.total_tokens||0)}
  else if(e.type==='approval_required'){pendingId=e.pending_id;showApproval(e.approval)}
- else if(e.type==='done'){if(e.answer&&!assistant)startAssistant().body.textContent=e.answer;if(e.status==='error'){const x=startAssistant();x.body.classList.add('error');x.body.textContent=e.error||'Request failed'}if(e.reasoning&&!assistant)startAssistant();if(e.usage)$('tokens').textContent='tokens: '+(e.usage.total_tokens||0);loadSessions();finished=true}
+ else if(e.type==='done'){if(e.answer){const x=startAssistant();if(!x.body.textContent)x.body.textContent=e.answer}if(e.status==='error'){const x=startAssistant();x.body.classList.add('error');x.body.textContent=e.error||'Request failed'}if(e.reasoning){const x=startAssistant();if(!x.box.querySelector('.reasoning'))showReasoning(x,e.reasoning)}if(e.usage)$('tokens').textContent='tokens: '+(e.usage.total_tokens||0);loadSessions();scrollChat();finished=true}
 }
 while(!finished){const q=await reader.read();if(q.done)break;buffer+=decoder.decode(q.value,{stream:true});let parts=buffer.split('\n\n');buffer=parts.pop();parts.forEach(handle)}
 if(reader.cancel)await reader.cancel();
