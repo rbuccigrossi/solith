@@ -8,7 +8,9 @@ It provides:
 
 - `solith.py` — the terminal agent
 - `solith_web.py` — the local browser interface
+- `solith_builtins.py` — planning, goals, search, and web extraction tools
 - `skills/` — project-local skills, one skill per subdirectory
+- `skills/_builtin/` — framework-provided skill instructions
 - `tools/` — project-local helper scripts added to the command path
 
 Set `OPENAI_API_KEY` (or `OPEN_API_KEY`) and run:

@@ -71,6 +71,9 @@ class SolithWebTests(unittest.TestCase):
                 self.assertIn("min-height:0", solith_web.HTML)
                 self.assertIn("overflow-y:auto", solith_web.HTML)
                 self.assertIn("function scrollChat()", solith_web.HTML)
+                self.assertIn("function showPlan(plan)", solith_web.HTML)
+                self.assertIn("function showGoal(goal)", solith_web.HTML)
+                self.assertIn("function showSources(sources)", solith_web.HTML)
                 self.assertIn("insertBefore(d,x.body)", solith_web.HTML)
                 self.assertIn("insertBefore(box,x.body)", solith_web.HTML)
             finally:

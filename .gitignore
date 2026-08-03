@@ -2,3 +2,4 @@ __pycache__/
 *.py[cod]
 .solith_sessions.json
 .solith_web_sessions.json
+.solith_builtin_state.json

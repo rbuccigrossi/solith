@@ -9,11 +9,14 @@ import subprocess
 import sys
 import threading
 import time
+import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
+
+import solith_builtins
 
 try:
     import readline
@@ -23,6 +26,7 @@ except ImportError:  # pragma: no cover - unavailable on some platforms
 
 ROOT_DIR = Path(__file__).resolve().parent
 SKILLS_DIR = ROOT_DIR / "skills"
+BUILTIN_SKILLS_DIR = SKILLS_DIR / "_builtin"
 TOOLS_DIR = ROOT_DIR / "tools"
 SESSIONS_FILE = Path(os.getenv("SOLITH_SESSIONS", str(ROOT_DIR / ".solith_sessions.json")))
 API_URL = "https://api.openai.com/v1/responses"
@@ -36,6 +40,8 @@ APPROVAL_MODES = ("ask", "all", "deny")
 REASONING_EFFORT = {"Light": "low", "Medium": "medium", "Heavy": "high"}
 SKIP_DIRS = {".git", ".venv", "__pycache__", "node_modules", "venv"}
 MAX_STEPS = int(os.getenv("SOLITH_MAX_STEPS", "200"))
+MAX_GOAL_ITERATIONS = int(os.getenv("SOLITH_MAX_GOAL_ITERATIONS", "5"))
+BUILTIN_TOOL_NAMES = {tool["name"] for tool in solith_builtins.TOOL_SCHEMAS}
 _TTY = sys.stderr.isatty()
 
 
@@ -68,9 +74,11 @@ def spinner(done: threading.Event, frames: str = "-\\|/") -> None:
     print("\r             \r", end="", file=sys.stderr, flush=True)
 
 
-def find_files(roots: Iterable[Path], names: Iterable[str], limit: int = 40) -> str:
+def find_files(roots: Iterable[Path], names: Iterable[str], limit: int = 40,
+               excluded_roots: Iterable[Path] = ()) -> str:
     """Return a compact list of relevant files for the model's system context."""
     names = {name.lower() for name in names}
+    excluded = {Path(root).expanduser().resolve() for root in excluded_roots}
     found: List[str] = []
     home = str(Path.home())
     for root in roots:
@@ -78,6 +86,9 @@ def find_files(roots: Iterable[Path], names: Iterable[str], limit: int = 40) -> 
         if not root.is_dir():
             continue
         for base, dirs, files in os.walk(root):
+            if Path(base).resolve() in excluded:
+                dirs[:] = []
+                continue
             dirs[:] = [directory for directory in dirs if directory not in SKIP_DIRS]
             for name in files:
                 if name.lower() not in names:
@@ -138,18 +149,22 @@ def api_key() -> str:
 
 
 def system_message() -> str:
-    return f"""You are Solith, a general-purpose shell agent with one tool: execute_shell.
-Use it to inspect, edit, install, test, search, automate, and answer.
+    return f"""You are Solith, a general-purpose agent with shell, planning, goal, and public web tools.
+Use the tools to inspect, edit, install, test, search, automate, and answer.
 Be concise, tenacious, and relentlessly useful. Keep taking shell steps until done or blocked.
 Output short plain-text snippets optimized for terminal reading; no markdown rendering or syntax highlighting.
 Never run destructive commands unless explicitly requested.
+For multi-step work, create and maintain a visible plan. Echo plan updates as you proceed.
+Create a goal only for explicit ongoing objectives or bounded iteration; continue active goals until they are complete, blocked, or bounded by the goal/framework limit.
+Use web_search and web_fetch for current public information, and cite the source URLs you use.
 project root: {ROOT_DIR}
 cwd: {os.getcwd()}
 platform: {platform.platform()}
 python: {sys.version.split()[0]}
 shell: {os.getenv('SHELL', '')}
 Important docs (read as needed): {find_files([ROOT_DIR], {'claude.md', 'agent.md', 'agents.md', 'readme.md'})}
-Project skills (read as needed): {find_files([SKILLS_DIR], {'skill.md', 'skills.md'})}
+Built-in skills (read as needed): {find_files([BUILTIN_SKILLS_DIR], {'skill.md', 'skills.md'})}
+Project skills (read as needed): {find_files([SKILLS_DIR], {'skill.md', 'skills.md'}, excluded_roots=[BUILTIN_SKILLS_DIR])}
 Project tools directory: {TOOLS_DIR}
 """
 
@@ -175,12 +190,14 @@ TOOL = {
     },
 }
 
+BUILTIN_TOOLS = solith_builtins.TOOL_SCHEMAS
+
 
 def request_body(payload: Any, config: AgentConfig, previous: Optional[str] = None) -> Dict[str, Any]:
     body: Dict[str, Any] = {
         "model": API_MODEL_ALIASES.get(config.model, config.model),
         "instructions": system_message(),
-        "tools": [TOOL],
+        "tools": [TOOL, *BUILTIN_TOOLS],
         "input": payload,
         "stream": True,
         "reasoning": {"effort": REASONING_EFFORT[config.reasoning], "summary": "auto"},
@@ -346,13 +363,23 @@ def function_calls(response: Dict[str, Any]) -> List[Dict[str, Any]]:
     return [item for item in response.get("output", []) if item.get("type") == "function_call"]
 
 
-def tool_output(call: Dict[str, Any], approved: bool) -> Dict[str, Any]:
+def tool_output(call: Dict[str, Any], approved: bool, state_key: Optional[str] = None,
+                on_event: Optional[Callable[[Dict[str, Any]], None]] = None) -> Dict[str, Any]:
     try:
         args = json.loads(call.get("arguments") or "{}")
     except json.JSONDecodeError as error:
         result = f"bad arguments: {error}"
     else:
-        if not 5 <= len(args.get("description", "").split()) <= 10:
+        if call.get("name") in BUILTIN_TOOL_NAMES:
+            try:
+                builtin = solith_builtins.execute(call["name"], args, state_key)
+                result = builtin.output
+                if on_event:
+                    for event in builtin.events:
+                        on_event(event)
+            except Exception as error:
+                result = f"{type(error).__name__}: {error}"
+        elif not 5 <= len(args.get("description", "").split()) <= 10:
             result = "bad arguments: description must be 5-10 words"
         elif not approved:
             result = "denied by user"
@@ -371,7 +398,9 @@ def add_usage(total: Dict[str, int], usage: Dict[str, Any]) -> Dict[str, int]:
 
 def collect_tool_outputs(calls: List[Dict[str, Any]], config: AgentConfig,
                          approve: Optional[Callable[[Dict[str, Any]], Optional[bool]]],
-                         decisions: Optional[List[Optional[bool]]] = None
+                         decisions: Optional[List[Optional[bool]]] = None,
+                         state_key: Optional[str] = None,
+                         on_event: Optional[Callable[[Dict[str, Any]], None]] = None
                          ) -> Tuple[Optional[List[Dict[str, Any]]], List[Optional[bool]], Optional[int]]:
     """Resolve a complete function-call batch before sending any outputs."""
     decisions = list(decisions or [None] * len(calls))
@@ -380,37 +409,45 @@ def collect_tool_outputs(calls: List[Dict[str, Any]], config: AgentConfig,
     for index, call in enumerate(calls):
         if decisions[index] is not None:
             continue
+        if call.get("name") in BUILTIN_TOOL_NAMES:
+            decisions[index] = True
+            continue
         args = json.loads(call.get("arguments") or "{}")
         decision = approve(args) if approve else terminal_approval(args, config)
         if decision is None:
             return None, decisions, index
         decisions[index] = bool(decision)
-    return [tool_output(call, bool(decisions[index])) for index, call in enumerate(calls)], decisions, None
+    return [tool_output(call, bool(decisions[index]), state_key, on_event)
+            for index, call in enumerate(calls)], decisions, None
 
 
 def run_agent(prompt: Any, previous: Optional[str] = None, config: Optional[AgentConfig] = None,
               on_event: Optional[Callable[[Dict[str, Any]], None]] = None,
               approve: Optional[Callable[[Dict[str, Any]], Optional[bool]]] = None,
-              resume: Optional[Dict[str, Any]] = None) -> AgentResult:
+              resume: Optional[Dict[str, Any]] = None,
+              state_key: Optional[str] = None) -> AgentResult:
     """Run a turn, pausing with a resumable request when approval is needed."""
     config = config or AgentConfig()
     usage: Dict[str, int] = dict(resume.get("usage", {})) if resume else {}
     summaries: List[str] = list(resume.get("summaries", [])) if resume else []
     steps = int(resume.get("steps", 0)) if resume else 0
+    goal_iterations = int(resume.get("goal_iterations", 0)) if resume else 0
     try:
         if resume:
             calls = resume.get("calls") or [resume["call"]]
             decisions = list(resume.get("decisions", [None] * len(calls)))
             next_index = int(resume.get("next_index", 0))
             decisions[next_index] = bool(resume["approved"])
-            outputs, decisions, waiting = collect_tool_outputs(calls, config, approve, decisions)
+            outputs, decisions, waiting = collect_tool_outputs(
+                calls, config, approve, decisions, state_key, on_event)
             if waiting is not None:
                 return AgentResult(
                     "approval_required", response_id=resume["response_id"], usage=usage,
                     reasoning_summary="\n".join(summaries),
                     pending={"calls": calls, "decisions": decisions, "next_index": waiting,
                              "response_id": resume["response_id"], "usage": usage,
-                             "summaries": summaries, "steps": steps},
+                             "summaries": summaries, "steps": steps,
+                             "goal_iterations": goal_iterations},
                 )
             response = stream_response(outputs, resume["response_id"], config, on_event)
         else:
@@ -423,16 +460,33 @@ def run_agent(prompt: Any, previous: Optional[str] = None, config: Optional[Agen
                 summaries.append(summary)
             calls = function_calls(response)
             if not calls:
+                goal = solith_builtins.current_goal(state_key)
+                if goal and goal.get("status") == "active":
+                    limit = min(config.max_steps, int(goal.get("max_steps", MAX_GOAL_ITERATIONS)))
+                    if goal_iterations < limit:
+                        goal_iterations += 1
+                        if on_event:
+                            on_event({"type": "goal_iteration", "iteration": goal_iterations,
+                                      "limit": limit})
+                        response = stream_response(
+                            "Continue working toward the active goal. Take the next necessary action; "
+                            "do not stop merely to report progress. Use tools or mark the goal complete "
+                            "or blocked when appropriate.", response.get("id"), config, on_event)
+                        continue
+                    return AgentResult("stopped", "stopped: goal iteration limit reached", response.get("id"),
+                                       usage, "\n".join(summaries))
                 return AgentResult("complete", response_text(response), response.get("id"), usage,
                                    "\n".join(summaries))
-            outputs, decisions, waiting = collect_tool_outputs(calls, config, approve)
+            outputs, decisions, waiting = collect_tool_outputs(
+                calls, config, approve, state_key=state_key, on_event=on_event)
             if waiting is not None:
                 return AgentResult(
                     "approval_required", response_id=response.get("id"), usage=usage,
                     reasoning_summary="\n".join(summaries),
                     pending={"calls": calls, "decisions": decisions, "next_index": waiting,
                              "response_id": response.get("id"), "usage": usage,
-                             "summaries": summaries, "steps": steps},
+                             "summaries": summaries, "steps": steps,
+                             "goal_iterations": goal_iterations},
                 )
             response = stream_response(outputs, response.get("id"), config, on_event)
         return AgentResult("stopped", "stopped: too many tool calls", response.get("id"), usage,
@@ -459,14 +513,16 @@ def load_sessions() -> List[Dict[str, Any]]:
         return []
 
 
-def save_session(response_id: Optional[str], label: str, config: Optional[AgentConfig] = None) -> None:
+def save_session(response_id: Optional[str], label: str, config: Optional[AgentConfig] = None,
+                 state_key: Optional[str] = None) -> None:
     sessions = load_sessions()
     config = config or AgentConfig()
     sessions = [session for session in sessions
                 if not (session.get("label") == label and session.get("cwd") == os.getcwd())]
     sessions.append({"id": response_id, "label": label[:80], "cwd": os.getcwd(),
                      "ts": int(time.time()), "model": config.model,
-                     "reasoning": config.reasoning, "speed": config.speed})
+                     "reasoning": config.reasoning, "speed": config.speed,
+                     "state_key": state_key or label})
     SESSIONS_FILE.parent.mkdir(parents=True, exist_ok=True)
     with SESSIONS_FILE.open("w", encoding="utf-8") as handle:
         json.dump(sessions[-50:], handle, indent=2)
@@ -496,9 +552,28 @@ def cli_event(event: Dict[str, Any]) -> None:
         print(event["text"], end="", flush=True)
     elif event["type"] == "reasoning_delta":
         print(f"\n{color(90, '[reasoning] ' + event['text'])}", end="", file=sys.stderr, flush=True)
+    elif event["type"] == "plan_update":
+        print("\nplan:", file=sys.stderr)
+        for step in event.get("plan", []):
+            marker = "x" if step.get("status") == "completed" else ">" if step.get("status") == "in_progress" else " "
+            print(f"  [{marker}] {step.get('step', '')}", file=sys.stderr)
+    elif event["type"] == "goal_update":
+        goal = event.get("goal") or {}
+        if goal:
+            print(f"\ngoal [{goal.get('status', 'unknown')}]: {goal.get('objective', '')}", file=sys.stderr)
+    elif event["type"] == "goal_iteration":
+        print(f"\ngoal iteration {event.get('iteration')} of {event.get('limit')}", file=sys.stderr)
+    elif event["type"] == "web_sources":
+        sources = event.get("sources") or []
+        if sources:
+            print("\nsources:", file=sys.stderr)
+            for source in sources:
+                print(f"  - {source.get('title', source.get('url', ''))}: {source.get('url', '')}", file=sys.stderr)
 
 
-def repl(previous: Optional[str], label: Optional[str], config: AgentConfig) -> None:
+def repl(previous: Optional[str], label: Optional[str], config: AgentConfig,
+         state_key: Optional[str] = None) -> None:
+    state_key = state_key or uuid.uuid4().hex
     print(color(1, "solith") + " repl " + color(90, "(:q quit, :reset reset)"))
     while True:
         try:
@@ -514,13 +589,13 @@ def repl(previous: Optional[str], label: Optional[str], config: AgentConfig) -> 
             previous, label = None, None
             print(color(90, "reset"))
             continue
-        result = run_agent(prompt, previous, config, cli_event)
+        result = run_agent(prompt, previous, config, cli_event, state_key=state_key)
         if result.status != "complete":
             print(result.error or result.answer or result.status, file=sys.stderr)
             continue
         previous = result.response_id
         label = label or prompt
-        save_session(previous, label, config)
+        save_session(previous, label, config, state_key)
         print(f"\n{color(90, 'tokens: ' + str(result.usage.get('total_tokens', 0)))}")
 
 
@@ -542,23 +617,25 @@ def parse_args(argv: Optional[List[str]] = None) -> argparse.Namespace:
 def main(argv: Optional[List[str]] = None) -> None:
     args = parse_args(argv)
     config = AgentConfig(args.model, args.reasoning, args.speed, args.approval)
-    previous = label = None
+    previous = label = state_key = None
     if args.session or args.continue_session:
         session = pick_session() if args.session else next(
             (item for item in reversed(load_sessions()) if item.get("cwd") == os.getcwd()), None)
         if not session:
             raise SystemExit("no sessions in this directory")
         previous, label = session.get("id"), session.get("label")
+        state_key = session.get("state_key") or label
         print(color(90, f"resuming: {label}"))
     prompt = " ".join(args.prompt)
     if prompt:
-        result = run_agent(prompt, previous, config, cli_event)
+        state_key = state_key or uuid.uuid4().hex
+        result = run_agent(prompt, previous, config, cli_event, state_key=state_key)
         if result.status != "complete":
             raise SystemExit(result.error or result.answer or result.status)
-        save_session(result.response_id, label or prompt, config)
+        save_session(result.response_id, label or prompt, config, state_key)
         print(f"\n{color(90, 'tokens: ' + str(result.usage.get('total_tokens', 0)))}")
     else:
-        repl(previous, label, config)
+        repl(previous, label, config, state_key)
 
 
 if __name__ == "__main__":

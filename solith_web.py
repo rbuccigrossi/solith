@@ -109,6 +109,9 @@ button,input,select{font:inherit;color:inherit}button{border:1px solid var(--lin
 const $=id=>document.getElementById(id);let activeId=null,assistant=null,pendingId=null;
 function esc(s){return String(s??'')}
 function scrollChat(){requestAnimationFrame(()=>{$('chat').scrollTop=$('chat').scrollHeight})}
+function showPlan(plan){let box=$('live-plan');if(!box){box=document.createElement('details');box.id='live-plan';box.className='reasoning';box.open=true;$('chat').prepend(box)}box.replaceChildren();const s=document.createElement('summary');s.textContent='Plan';box.append(s,...(plan||[]).map(x=>{const d=document.createElement('div');d.textContent=(x.status==='completed'?'✓ ':x.status==='in_progress'?'→ ':'○ ')+(x.step||'');return d}));scrollChat()}
+function showGoal(goal){let box=$('live-goal');if(!box){box=document.createElement('div');box.id='live-goal';box.className='small';$('chat').prepend(box)}box.textContent=goal?`Goal [${goal.status}]: ${goal.objective}`:'';scrollChat()}
+function showSources(sources){if(!(sources||[]).length)return;let box=$('live-sources');if(!box){box=document.createElement('div');box.id='live-sources';box.className='small';$('chat').prepend(box)}box.replaceChildren(document.createTextNode('Sources: '),...(sources||[]).map(x=>{const a=document.createElement('a');a.href=x.url;a.target='_blank';a.rel='noopener';a.textContent=x.title||x.url;return a}));scrollChat()}
 function addMessage(role,text=''){if($('empty'))$('empty').remove();const box=document.createElement('article');box.className='msg '+role;const r=document.createElement('div');r.className='role';r.textContent=role==='user'?'You':'Solith';const b=document.createElement('pre');b.className='body';b.textContent=text;box.append(r,b);$('chat').append(box);scrollChat();return {box,body:b}}
 function showReasoning(x,text){let d=x.box.querySelector('.reasoning');if(!d){d=document.createElement('details');d.className='reasoning';const s=document.createElement('summary');s.textContent='Reasoning summary';d.append(s,document.createElement('div'));x.box.insertBefore(d,x.body)}d.lastChild.textContent+=text;scrollChat()}
 function renderMessage(m){const x=addMessage(m.role,m.content||'');if(m.reasoning)showReasoning(x,m.reasoning);return x}
@@ -131,6 +134,10 @@ function handle(block){
  if(e.type==='session'){activeId=e.session_id;loadSessions()}
  else if(e.type==='text_delta'){startAssistant().body.textContent+=e.text;scrollChat()}
  else if(e.type==='reasoning_delta'){showReasoning(startAssistant(),e.text)}
+ else if(e.type==='plan_update'){showPlan(e.plan)}
+ else if(e.type==='goal_update'){showGoal(e.goal)}
+ else if(e.type==='goal_iteration'){showGoal({status:`iteration ${e.iteration}/${e.limit}`,objective:'Continuing toward the active goal'})}
+ else if(e.type==='web_sources'){showSources(e.sources)}
  else if(e.type==='usage'){$('tokens').textContent='tokens: '+(e.usage.total_tokens||0)}
  else if(e.type==='approval_required'){pendingId=e.pending_id;showApproval(e.approval)}
  else if(e.type==='done'){if(e.answer){const x=startAssistant();if(!x.body.textContent)x.body.textContent=e.answer}if(e.status==='error'){const x=startAssistant();x.body.classList.add('error');x.body.textContent=e.error||'Request failed'}if(e.reasoning){const x=startAssistant();if(!x.box.querySelector('.reasoning'))showReasoning(x,e.reasoning)}if(e.usage)$('tokens').textContent='tokens: '+(e.usage.total_tokens||0);loadSessions();scrollChat();finished=true}
@@ -252,7 +259,8 @@ class SolithHandler(BaseHTTPRequestHandler):
                 return False
             return None
 
-        result = solith.run_agent(prompt, session.get("response_id"), config, emit, approval, resume)
+        result = solith.run_agent(prompt, session.get("response_id"), config, emit, approval, resume,
+                                  state_key=session["id"])
         if result.status == "approval_required" and result.pending:
             pending_id = uuid.uuid4().hex
             PENDING[pending_id] = {"session_id": session["id"], "config": config,
