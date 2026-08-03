@@ -72,6 +72,8 @@ class SolithWebTests(unittest.TestCase):
                 self.assertIn("overflow-y:auto", solith_web.HTML)
                 self.assertIn("function scrollChat()", solith_web.HTML)
                 self.assertIn("function showToolCall(call)", solith_web.HTML)
+                self.assertIn("function showToolCall(call){assistant=null;", solith_web.HTML)
+                self.assertIn("function showPlan(plan){assistant=null;", solith_web.HTML)
                 self.assertIn("function showPlan(plan)", solith_web.HTML)
                 self.assertIn("function showGoal(goal)", solith_web.HTML)
                 self.assertIn("function showSources(sources)", solith_web.HTML)
