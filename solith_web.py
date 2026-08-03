@@ -86,7 +86,15 @@ def approval_payload(call: Dict[str, Any]) -> Dict[str, Any]:
         args = json.loads(call.get("arguments") or "{}")
     except json.JSONDecodeError:
         args = {"command": "(invalid tool arguments)"}
-    return {"command": args.get("command", ""), "description": args.get("description", ""),
+    name = call.get("name", "execute_shell")
+    if name == "web_search":
+        detail = "query: " + str(args.get("query", ""))
+    elif name == "web_fetch":
+        detail = "url: " + str(args.get("url", ""))
+    else:
+        detail = "$ " + str(args.get("command", ""))
+    return {"tool": name, "command": args.get("command", ""),
+            "description": args.get("description", ""), "detail": detail,
             "cwd": args.get("cwd"), "timeout": args.get("timeout"), "env": args.get("env")}
 
 
@@ -109,6 +117,7 @@ button,input,select{font:inherit;color:inherit}button{border:1px solid var(--lin
 const $=id=>document.getElementById(id);let activeId=null,assistant=null,pendingId=null;
 function esc(s){return String(s??'')}
 function scrollChat(){requestAnimationFrame(()=>{$('chat').scrollTop=$('chat').scrollHeight})}
+function showToolCall(call){if($('empty'))$('empty').remove();const box=document.createElement('div');box.className='small';const name=call.name||'unknown';const args=call.arguments||{};let detail=name;if(name==='execute_shell')detail='$ '+(args.command||'');else if(name==='web_search')detail='query: '+(args.query||'');else if(name==='web_fetch')detail='url: '+(args.url||'');box.textContent='Tool: '+detail;$('chat').append(box);scrollChat()}
 function showPlan(plan){let box=$('live-plan');if(!box){box=document.createElement('details');box.id='live-plan';box.className='reasoning';box.open=true;$('chat').prepend(box)}box.replaceChildren();const s=document.createElement('summary');s.textContent='Plan';box.append(s,...(plan||[]).map(x=>{const d=document.createElement('div');d.textContent=(x.status==='completed'?'✓ ':x.status==='in_progress'?'→ ':'○ ')+(x.step||'');return d}));scrollChat()}
 function showGoal(goal){let box=$('live-goal');if(!box){box=document.createElement('div');box.id='live-goal';box.className='small';$('chat').prepend(box)}box.textContent=goal?`Goal [${goal.status}]: ${goal.objective}`:'';scrollChat()}
 function showSources(sources){if(!(sources||[]).length)return;let box=$('live-sources');if(!box){box=document.createElement('div');box.id='live-sources';box.className='small';$('chat').prepend(box)}box.replaceChildren(document.createTextNode('Sources: '),...(sources||[]).map(x=>{const a=document.createElement('a');a.href=x.url;a.target='_blank';a.rel='noopener';a.textContent=x.title||x.url;return a}));scrollChat()}
@@ -120,7 +129,7 @@ async function loadSessions(){const r=await fetch('/api/sessions');renderSession
 async function openSession(id){const r=await fetch('/api/sessions/'+id);const s=await r.json();activeId=id;assistant=null;pendingId=null;$('chat').replaceChildren();s.messages.forEach(renderMessage);$('model').value=s.config.model;$('reasoning').value=s.config.reasoning;$('approval').value=s.config.approval;loadSessions()}
 async function newChat(){const r=await fetch('/api/new',{method:'POST'});const s=await r.json();await openSession(s.id)}
 function startAssistant(){if(!assistant)assistant=addMessage('assistant','');return assistant}
-function showApproval(a){const x=startAssistant();const box=document.createElement('div');box.className='approval';const p=document.createElement('div');p.textContent=a.description||'Solith wants to run a command';const c=document.createElement('code');c.textContent='$ '+a.command;const yes=document.createElement('button');yes.textContent='Approve';const no=document.createElement('button');no.textContent='Deny';yes.onclick=()=>decide(true,box);no.onclick=()=>decide(false,box);box.append(p,c,yes,no);x.box.insertBefore(box,x.body);scrollChat()}
+function showApproval(a){const x=startAssistant();const box=document.createElement('div');box.className='approval';const p=document.createElement('div');p.textContent=(a.tool||'tool')+' approval required'+(a.description?' — '+a.description:'');const c=document.createElement('code');c.textContent=a.detail||a.command||'';const yes=document.createElement('button');yes.textContent='Approve';const no=document.createElement('button');no.textContent='Deny';yes.onclick=()=>decide(true,box);no.onclick=()=>decide(false,box);box.append(p,c,yes,no);x.box.insertBefore(box,x.body);scrollChat()}
 async function decide(ok,box){box.querySelectorAll('button').forEach(b=>b.disabled=true);await stream('/api/approve',{pending_id:pendingId,approved:ok},false);}
 async function stream(url,payload,newTurn=true){
 if(newTurn){assistant=null;pendingId=null}
@@ -132,6 +141,7 @@ function handle(block){
  const line=block.split('\n').find(x=>x.startsWith('data:'));if(!line)return;
  const e=JSON.parse(line.slice(5));
  if(e.type==='session'){activeId=e.session_id;loadSessions()}
+ else if(e.type==='tool_call'){showToolCall(e)}
  else if(e.type==='text_delta'){startAssistant().body.textContent+=e.text;scrollChat()}
  else if(e.type==='reasoning_delta'){showReasoning(startAssistant(),e.text)}
  else if(e.type==='plan_update'){showPlan(e.plan)}

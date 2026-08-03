@@ -85,6 +85,8 @@ class SolithTests(unittest.TestCase):
                 solith_builtins.STATE_FILE = old_state_file
             self.assertEqual(result.status, "complete")
             self.assertTrue(any(event["type"] == "plan_update" for event in events))
+            self.assertTrue(any(event["type"] == "tool_call" and event["name"] == "create_plan"
+                                for event in events))
         finally:
             solith.stream_response = original_stream
 
@@ -120,6 +122,19 @@ class SolithTests(unittest.TestCase):
 
     def test_project_tools_are_on_path(self):
         self.assertIn(str(solith.TOOLS_DIR), os.environ["PATH"].split(os.pathsep))
+
+    def test_web_tools_follow_approval_rules(self):
+        call = {"type": "function_call", "name": "web_search", "call_id": "web_1",
+                "arguments": '{"query":"private project details"}'}
+        outputs, decisions, waiting = solith.collect_tool_outputs(
+            [call], solith.AgentConfig(), lambda args: None)
+        self.assertIsNone(outputs)
+        self.assertEqual(decisions, [None])
+        self.assertEqual(waiting, 0)
+        outputs, decisions, waiting = solith.collect_tool_outputs(
+            [call], solith.AgentConfig(), lambda args: False)
+        self.assertEqual(outputs[0]["output"], "denied by user")
+        self.assertIsNone(waiting)
 
     def test_builtin_skills_have_metadata(self):
         skills = sorted(solith.BUILTIN_SKILLS_DIR.glob("*/SKILL.md"))

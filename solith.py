@@ -42,6 +42,7 @@ SKIP_DIRS = {".git", ".venv", "__pycache__", "node_modules", "venv"}
 MAX_STEPS = int(os.getenv("SOLITH_MAX_STEPS", "200"))
 MAX_GOAL_ITERATIONS = int(os.getenv("SOLITH_MAX_GOAL_ITERATIONS", "5"))
 BUILTIN_TOOL_NAMES = {tool["name"] for tool in solith_builtins.TOOL_SCHEMAS}
+APPROVAL_TOOL_NAMES = {"execute_shell", "web_search", "web_fetch"}
 _TTY = sys.stderr.isatty()
 
 
@@ -235,11 +236,24 @@ def execute_shell(command: str, description: Optional[str] = None,
         return f"{type(error).__name__}: {error}"
 
 
-def terminal_approval(args: Dict[str, Any], config: AgentConfig) -> Optional[bool]:
-    """Ask for a terminal decision; None is reserved for browser approval flows."""
-    print(f"\n{color(90, '# ' + args.get('description', 'No description'))}", file=sys.stderr)
-    print(f"{color(32, '$ ' + args.get('command', ''))}", file=sys.stderr)
-    for key in ("cwd", "timeout", "env"):
+def tool_call_detail(name: str, args: Dict[str, Any]) -> str:
+    if name == "execute_shell":
+        return "$ " + str(args.get("command", ""))
+    if name == "web_search":
+        return "query: " + str(args.get("query", ""))
+    if name == "web_fetch":
+        return "url: " + str(args.get("url", ""))
+    if name in BUILTIN_TOOL_NAMES:
+        return name
+    return str(args)
+
+
+def terminal_approval(args: Dict[str, Any], config: AgentConfig,
+                      name: str = "execute_shell") -> Optional[bool]:
+    """Show a tool request and ask for approval when the mode requires it."""
+    print(f"\n{color(90, '# ' + name)}", file=sys.stderr)
+    print(f"{color(32, tool_call_detail(name, args))}", file=sys.stderr)
+    for key in ("description", "cwd", "timeout", "env"):
         if args.get(key) not in (None, "", {}):
             print(f"{color(90, f'{key}: {args[key]}')}", file=sys.stderr)
     if config.approval_mode == "all":
@@ -363,6 +377,15 @@ def function_calls(response: Dict[str, Any]) -> List[Dict[str, Any]]:
     return [item for item in response.get("output", []) if item.get("type") == "function_call"]
 
 
+def tool_call_event(call: Dict[str, Any]) -> Dict[str, Any]:
+    try:
+        args = json.loads(call.get("arguments") or "{}")
+    except json.JSONDecodeError:
+        args = {}
+    return {"type": "tool_call", "name": call.get("name", "unknown"),
+            "call_id": call.get("call_id"), "arguments": args}
+
+
 def tool_output(call: Dict[str, Any], approved: bool, state_key: Optional[str] = None,
                 on_event: Optional[Callable[[Dict[str, Any]], None]] = None) -> Dict[str, Any]:
     try:
@@ -371,14 +394,17 @@ def tool_output(call: Dict[str, Any], approved: bool, state_key: Optional[str] =
         result = f"bad arguments: {error}"
     else:
         if call.get("name") in BUILTIN_TOOL_NAMES:
-            try:
-                builtin = solith_builtins.execute(call["name"], args, state_key)
-                result = builtin.output
-                if on_event:
-                    for event in builtin.events:
-                        on_event(event)
-            except Exception as error:
-                result = f"{type(error).__name__}: {error}"
+            if not approved and call.get("name") in APPROVAL_TOOL_NAMES:
+                result = "denied by user"
+            else:
+                try:
+                    builtin = solith_builtins.execute(call["name"], args, state_key)
+                    result = builtin.output
+                    if on_event:
+                        for event in builtin.events:
+                            on_event(event)
+                except Exception as error:
+                    result = f"{type(error).__name__}: {error}"
         elif not 5 <= len(args.get("description", "").split()) <= 10:
             result = "bad arguments: description must be 5-10 words"
         elif not approved:
@@ -410,10 +436,13 @@ def collect_tool_outputs(calls: List[Dict[str, Any]], config: AgentConfig,
         if decisions[index] is not None:
             continue
         if call.get("name") in BUILTIN_TOOL_NAMES:
-            decisions[index] = True
-            continue
+            if call.get("name") not in APPROVAL_TOOL_NAMES:
+                decisions[index] = True
+                continue
         args = json.loads(call.get("arguments") or "{}")
-        decision = approve(args) if approve else terminal_approval(args, config)
+        decision_args = {**args, "_tool_name": call.get("name", "execute_shell")}
+        decision = (approve(decision_args) if approve
+                    else terminal_approval(args, config, call.get("name", "execute_shell")))
         if decision is None:
             return None, decisions, index
         decisions[index] = bool(decision)
@@ -432,6 +461,7 @@ def run_agent(prompt: Any, previous: Optional[str] = None, config: Optional[Agen
     summaries: List[str] = list(resume.get("summaries", [])) if resume else []
     steps = int(resume.get("steps", 0)) if resume else 0
     goal_iterations = int(resume.get("goal_iterations", 0)) if resume else 0
+    response_calls_already_announced = bool(resume)
     try:
         if resume:
             calls = resume.get("calls") or [resume["call"]]
@@ -450,6 +480,7 @@ def run_agent(prompt: Any, previous: Optional[str] = None, config: Optional[Agen
                              "goal_iterations": goal_iterations},
                 )
             response = stream_response(outputs, resume["response_id"], config, on_event)
+            response_calls_already_announced = False
         else:
             response = stream_response(prompt, previous, config, on_event)
         while steps < config.max_steps:
@@ -459,6 +490,10 @@ def run_agent(prompt: Any, previous: Optional[str] = None, config: Optional[Agen
             if summary:
                 summaries.append(summary)
             calls = function_calls(response)
+            if calls and on_event and not response_calls_already_announced:
+                for call in calls:
+                    on_event(tool_call_event(call))
+            response_calls_already_announced = False
             if not calls:
                 goal = solith_builtins.current_goal(state_key)
                 if goal and goal.get("status") == "active":
@@ -548,7 +583,11 @@ def pick_session() -> Dict[str, Any]:
 
 
 def cli_event(event: Dict[str, Any]) -> None:
-    if event["type"] == "text_delta":
+    if event["type"] == "tool_call":
+        print(f"\n{color(90, '[tool] ' + event.get('name', 'unknown'))}", file=sys.stderr)
+        print(color(32, tool_call_detail(event.get("name", "unknown"), event.get("arguments", {}))),
+              file=sys.stderr)
+    elif event["type"] == "text_delta":
         print(event["text"], end="", flush=True)
     elif event["type"] == "reasoning_delta":
         print(f"\n{color(90, '[reasoning] ' + event['text'])}", end="", file=sys.stderr, flush=True)

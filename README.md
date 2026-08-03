@@ -30,6 +30,10 @@ The default model is `5.6 Luna` with `Light` reasoning and standard speed.
 Model, reasoning, approval mode, and other options can be configured from the
 command line or web interface.
 
+Shell execution, web searches, and web fetches follow the approval mode. Plans
+and goals are local framework state and do not require approval. Solith reports
+tool calls, reasoning summaries, plans, goals, and web sources as they occur.
+
 Solith is inspired by and derived from
 [`pnegahdar/nano`](https://github.com/pnegahdar/nano) by Parham Negahdar.
 
