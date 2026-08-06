@@ -4,6 +4,20 @@ Solith is a small, zero-dependency, single-user agent framework designed to
 keep the whole system easy to understand and safely contained in one project
 directory.
 
+Solith is intentionally designed as an individual developer sandbox rather than
+a multi-user production agent platform. It is expected to run inside a container
+or comparable isolated development environment. The harness prioritizes
+transparency, inspectability, and rapid development of skills and tools. Those
+skills and tools can then be exported, reviewed, tested, and deployed into more
+hardened execution environments with stronger authentication, policy enforcement,
+resource limits, auditing, and isolation.
+
+Security boundary: Solith assumes that the surrounding container or operating-
+system environment provides the primary isolation boundary. Its shell approval
+modes are developer safeguards and usability features, not a substitute for
+sandboxing, authorization, or resource isolation. Do not expose the local web
+server to untrusted networks or run it with sensitive host access.
+
 It provides:
 
 - `solith.py` — the terminal agent
