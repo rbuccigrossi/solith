@@ -11,8 +11,8 @@ from html.parser import HTMLParser
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 from urllib.error import HTTPError, URLError
-from urllib.parse import parse_qs, quote_plus, unquote, urlparse
-from urllib.request import Request, urlopen
+from urllib.parse import parse_qs, quote_plus, unquote, urljoin, urlparse
+from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 
 ROOT_DIR = Path(__file__).resolve().parent
@@ -266,9 +266,22 @@ def _safe_url(url: str) -> str:
     return parsed.geturl()
 
 
+class SafeRedirectHandler(HTTPRedirectHandler):
+    """Reject redirects to private or local network addresses."""
+
+    def redirect_request(self, request: Request, response: Any, code: int,
+                         message: str, headers: Any, new_url: str) -> Optional[Request]:
+        target = urljoin(request.full_url, new_url)
+        _safe_url(target)
+        return super().redirect_request(request, response, code, message, headers, target)
+
+
+URL_OPENER = build_opener(SafeRedirectHandler)
+
+
 def _fetch_urllib(url: str) -> Tuple[bytes, str, str]:
     request = Request(url, headers={"User-Agent": USER_AGENT, "Accept": "text/html,text/plain,application/json;q=0.9,*/*;q=0.1"})
-    with urlopen(request, timeout=WEB_TIMEOUT) as response:
+    with URL_OPENER.open(request, timeout=WEB_TIMEOUT) as response:
         final_url = _safe_url(response.geturl())
         data = response.read(MAX_BYTES + 1)
         if len(data) > MAX_BYTES:
@@ -350,62 +363,115 @@ def web_search(query: str, domains: Optional[List[str]] = None, max_results: int
     return BuiltinResult(_compact(output), [{"type": "web_sources", "sources": sources}])
 
 
+PLAN_STEP_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "step": {"type": "string"},
+        "status": {
+            "type": "string",
+            "enum": ["pending", "in_progress", "completed"],
+        },
+    },
+    "required": ["step"],
+    "additionalProperties": False,
+}
+
 TOOL_SCHEMAS: List[Dict[str, Any]] = [
     {
-        "type": "function", "name": "create_plan",
+        "type": "function",
+        "name": "create_plan",
         "description": "Create a visible multi-step plan for the current task.",
-        "parameters": {"type": "object", "properties": {
-            "steps": {"type": "array", "items": {"type": "object", "properties": {
-                "step": {"type": "string"}, "status": {"type": "string", "enum": ["pending", "in_progress", "completed"]}
-            }, "required": ["step"], "additionalProperties": False}},
-            "explanation": {"type": "string"}
-        }, "required": ["steps"], "additionalProperties": False}
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "steps": {"type": "array", "items": PLAN_STEP_SCHEMA},
+                "explanation": {"type": "string"},
+            },
+            "required": ["steps"],
+            "additionalProperties": False,
+        },
     },
     {
-        "type": "function", "name": "update_plan",
+        "type": "function",
+        "name": "update_plan",
         "description": "Update the visible plan as work progresses.",
-        "parameters": {"type": "object", "properties": {
-            "steps": {"type": "array", "items": {"type": "object", "properties": {
-                "step": {"type": "string"}, "status": {"type": "string", "enum": ["pending", "in_progress", "completed"]}
-            }, "required": ["step"], "additionalProperties": False}},
-            "explanation": {"type": "string"}
-        }, "required": ["steps"], "additionalProperties": False}
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "steps": {"type": "array", "items": PLAN_STEP_SCHEMA},
+                "explanation": {"type": "string"},
+            },
+            "required": ["steps"],
+            "additionalProperties": False,
+        },
     },
     {
-        "type": "function", "name": "create_goal",
+        "type": "function",
+        "name": "create_goal",
         "description": "Create an explicit bounded objective for continuing work.",
-        "parameters": {"type": "object", "properties": {
-            "objective": {"type": "string"}, "token_budget": {"type": "integer", "minimum": 1},
-            "max_steps": {"type": "integer", "minimum": 1}
-        }, "required": ["objective"], "additionalProperties": False}
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "objective": {"type": "string"},
+                "token_budget": {"type": "integer", "minimum": 1},
+                "max_steps": {"type": "integer", "minimum": 1},
+            },
+            "required": ["objective"],
+            "additionalProperties": False,
+        },
     },
     {
-        "type": "function", "name": "get_goal",
+        "type": "function",
+        "name": "get_goal",
         "description": "Read the current explicit goal and its status.",
-        "parameters": {"type": "object", "properties": {}, "additionalProperties": False}
+        "parameters": {
+            "type": "object",
+            "properties": {},
+            "additionalProperties": False,
+        },
     },
     {
-        "type": "function", "name": "update_goal",
+        "type": "function",
+        "name": "update_goal",
         "description": "Mark the current goal active, complete, or blocked.",
-        "parameters": {"type": "object", "properties": {
-            "status": {"type": "string", "enum": ["active", "complete", "blocked"]},
-            "explanation": {"type": "string"}
-        }, "required": ["status"], "additionalProperties": False}
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "status": {
+                    "type": "string",
+                    "enum": ["active", "complete", "blocked"],
+                },
+                "explanation": {"type": "string"},
+            },
+            "required": ["status"],
+            "additionalProperties": False,
+        },
     },
     {
-        "type": "function", "name": "web_search",
+        "type": "function",
+        "name": "web_search",
         "description": "Search the public web and return source-linked results.",
-        "parameters": {"type": "object", "properties": {
-            "query": {"type": "string"}, "domains": {"type": "array", "items": {"type": "string"}},
-            "max_results": {"type": "integer", "minimum": 1, "maximum": 10}
-        }, "required": ["query"], "additionalProperties": False}
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "query": {"type": "string"},
+                "domains": {"type": "array", "items": {"type": "string"}},
+                "max_results": {"type": "integer", "minimum": 1, "maximum": 10},
+            },
+            "required": ["query"],
+            "additionalProperties": False,
+        },
     },
     {
-        "type": "function", "name": "web_fetch",
+        "type": "function",
+        "name": "web_fetch",
         "description": "Fetch a public URL and extract readable content and links.",
-        "parameters": {"type": "object", "properties": {
-            "url": {"type": "string"}
-        }, "required": ["url"], "additionalProperties": False}
+        "parameters": {
+            "type": "object",
+            "properties": {"url": {"type": "string"}},
+            "required": ["url"],
+            "additionalProperties": False,
+        },
     },
 ]
 

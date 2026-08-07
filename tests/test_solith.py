@@ -164,6 +164,15 @@ class SolithTests(unittest.TestCase):
         result = solith.tool_output(call, False)
         self.assertEqual(result["output"], "denied by user")
 
+    def test_invalid_and_unknown_tool_calls_do_not_reach_shell(self):
+        invalid = {"call_id": "invalid", "name": "execute_shell", "arguments": "[]"}
+        unknown = {"call_id": "unknown", "name": "run_anything",
+                   "arguments": '{"description":"a valid looking description here"}'}
+        self.assertEqual(solith.tool_output(invalid, True)["output"],
+                         "bad arguments: expected a JSON object")
+        self.assertEqual(solith.tool_output(unknown, True)["output"],
+                         "unknown tool: run_anything")
+
     def test_response_helpers(self):
         response = {
             "output": [{"type": "message", "content": [{"type": "output_text", "text": "done"}]},

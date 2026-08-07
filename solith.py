@@ -30,6 +30,7 @@ BUILTIN_SKILLS_DIR = SKILLS_DIR / "_builtin"
 TOOLS_DIR = ROOT_DIR / "tools"
 SESSIONS_FILE = Path(os.getenv("SOLITH_SESSIONS", str(ROOT_DIR / ".solith_sessions.json")))
 API_URL = "https://api.openai.com/v1/responses"
+API_TIMEOUT = int(os.getenv("SOLITH_API_TIMEOUT", "120"))
 DEFAULT_MODEL = "5.6 Luna"
 API_MODEL_ALIASES = {"5.6 Luna": "gpt-5.6-luna"}
 DEFAULT_REASONING = "Light"
@@ -43,6 +44,7 @@ MAX_STEPS = int(os.getenv("SOLITH_MAX_STEPS", "200"))
 MAX_GOAL_ITERATIONS = int(os.getenv("SOLITH_MAX_GOAL_ITERATIONS", "5"))
 BUILTIN_TOOL_NAMES = {tool["name"] for tool in solith_builtins.TOOL_SCHEMAS}
 APPROVAL_TOOL_NAMES = {"execute_shell", "web_search", "web_fetch"}
+KNOWN_TOOL_NAMES = BUILTIN_TOOL_NAMES | {"execute_shell"}
 _TTY = sys.stderr.isatty()
 
 
@@ -302,7 +304,7 @@ def stream_response(payload: Any, previous: Optional[str], config: AgentConfig,
     if thread:
         thread.start()
     try:
-        with urlopen(request) as response:
+        with urlopen(request, timeout=API_TIMEOUT) as response:
             for event in iter_events(response):
                 event_type = event.get("type", "")
                 if event_type == "response.output_text.delta":
@@ -354,9 +356,9 @@ def response_text(response: Dict[str, Any]) -> str:
     return "".join(
         part.get("text", "")
         for item in response.get("output", [])
-        if item.get("type") == "message"
+        if isinstance(item, dict) and item.get("type") == "message"
         for part in item.get("content", [])
-        if part.get("type") == "output_text"
+        if isinstance(part, dict) and part.get("type") == "output_text"
     )
 
 
@@ -365,7 +367,7 @@ def reasoning_summary(response: Dict[str, Any]) -> str:
         return str(response["reasoning_summary"])
     parts: List[str] = []
     for item in response.get("output", []):
-        if item.get("type") != "reasoning":
+        if not isinstance(item, dict) or item.get("type") != "reasoning":
             continue
         for summary in item.get("summary", []):
             if isinstance(summary, dict):
@@ -374,43 +376,56 @@ def reasoning_summary(response: Dict[str, Any]) -> str:
 
 
 def function_calls(response: Dict[str, Any]) -> List[Dict[str, Any]]:
-    return [item for item in response.get("output", []) if item.get("type") == "function_call"]
+    return [item for item in response.get("output", [])
+            if isinstance(item, dict) and item.get("type") == "function_call"]
 
 
 def tool_call_event(call: Dict[str, Any]) -> Dict[str, Any]:
-    try:
-        args = json.loads(call.get("arguments") or "{}")
-    except json.JSONDecodeError:
-        args = {}
+    args, _ = parse_tool_arguments(call)
     return {"type": "tool_call", "name": call.get("name", "unknown"),
             "call_id": call.get("call_id"), "arguments": args}
 
 
+def parse_tool_arguments(call: Dict[str, Any]) -> Tuple[Dict[str, Any], Optional[str]]:
+    """Decode a model function call and require an object as its arguments."""
+    try:
+        value = json.loads(call.get("arguments") or "{}")
+    except (TypeError, json.JSONDecodeError) as error:
+        return {}, f"bad arguments: {error}"
+    if not isinstance(value, dict):
+        return {}, "bad arguments: expected a JSON object"
+    return value, None
+
+
 def tool_output(call: Dict[str, Any], approved: bool, state_key: Optional[str] = None,
                 on_event: Optional[Callable[[Dict[str, Any]], None]] = None) -> Dict[str, Any]:
-    try:
-        args = json.loads(call.get("arguments") or "{}")
-    except json.JSONDecodeError as error:
-        result = f"bad arguments: {error}"
-    else:
-        if call.get("name") in BUILTIN_TOOL_NAMES:
-            if not approved and call.get("name") in APPROVAL_TOOL_NAMES:
-                result = "denied by user"
-            else:
-                try:
-                    builtin = solith_builtins.execute(call["name"], args, state_key)
-                    result = builtin.output
-                    if on_event:
-                        for event in builtin.events:
-                            on_event(event)
-                except Exception as error:
-                    result = f"{type(error).__name__}: {error}"
-        elif not 5 <= len(args.get("description", "").split()) <= 10:
-            result = "bad arguments: description must be 5-10 words"
-        elif not approved:
+    name = call.get("name") or "execute_shell"
+    args, error = parse_tool_arguments(call)
+    if error:
+        result = error
+    elif name in BUILTIN_TOOL_NAMES:
+        if not approved and name in APPROVAL_TOOL_NAMES:
             result = "denied by user"
         else:
+            try:
+                builtin = solith_builtins.execute(name, args, state_key)
+                result = builtin.output
+                if on_event:
+                    for event in builtin.events:
+                        on_event(event)
+            except Exception as error:
+                result = f"{type(error).__name__}: {error}"
+    elif name not in KNOWN_TOOL_NAMES:
+        result = f"unknown tool: {name}"
+    elif not 5 <= len(args.get("description", "").split()) <= 10:
+        result = "bad arguments: description must be 5-10 words"
+    elif not approved:
+        result = "denied by user"
+    else:
+        try:
             result = execute_shell(**args)
+        except (TypeError, ValueError) as error:
+            result = f"bad arguments: {error}"
     return {"type": "function_call_output", "call_id": call["call_id"], "output": result}
 
 
@@ -435,14 +450,14 @@ def collect_tool_outputs(calls: List[Dict[str, Any]], config: AgentConfig,
     for index, call in enumerate(calls):
         if decisions[index] is not None:
             continue
-        if call.get("name") in BUILTIN_TOOL_NAMES:
-            if call.get("name") not in APPROVAL_TOOL_NAMES:
-                decisions[index] = True
-                continue
-        args = json.loads(call.get("arguments") or "{}")
-        decision_args = {**args, "_tool_name": call.get("name", "execute_shell")}
+        name = call.get("name") or "execute_shell"
+        args, error = parse_tool_arguments(call)
+        if error or (name not in APPROVAL_TOOL_NAMES and name != "execute_shell"):
+            decisions[index] = True
+            continue
+        decision_args = {**args, "_tool_name": name}
         decision = (approve(decision_args) if approve
-                    else terminal_approval(args, config, call.get("name", "execute_shell")))
+                    else terminal_approval(args, config, name))
         if decision is None:
             return None, decisions, index
         decisions[index] = bool(decision)

@@ -3,6 +3,7 @@
 
 import json
 import threading
+import time
 import uuid
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
@@ -27,7 +28,7 @@ def load_sessions() -> Dict[str, Dict[str, Any]]:
         if isinstance(value, list):
             return {item["id"]: item for item in value if isinstance(item, dict) and item.get("id")}
     except (FileNotFoundError, json.JSONDecodeError, OSError):
-        pass
+        return {}
     return {}
 
 
@@ -43,7 +44,7 @@ def save_sessions() -> None:
 
 
 def new_session() -> Dict[str, Any]:
-    now = int(__import__("time").time())
+    now = int(time.time())
     session = {
         "id": uuid.uuid4().hex,
         "label": "New chat",
@@ -69,6 +70,8 @@ def session_summary(session: Dict[str, Any]) -> Dict[str, Any]:
 
 def config_from_payload(payload: Dict[str, Any], session: Dict[str, Any]) -> solith.AgentConfig:
     incoming = payload.get("config") or {}
+    if not isinstance(incoming, dict):
+        incoming = {}
     old = session.get("config") or {}
     config = solith.AgentConfig(
         model=str(incoming.get("model", old.get("model", solith.DEFAULT_MODEL))),
@@ -233,7 +236,7 @@ class SolithHandler(BaseHTTPRequestHandler):
         config = config_from_payload(payload, session)
         session["messages"].append({"role": "user", "content": prompt})
         session["label"] = prompt[:80]
-        session["updated"] = int(__import__("time").time())
+        session["updated"] = int(time.time())
         save_sessions()
         self.run_turn(session, prompt, config, None)
 
@@ -283,7 +286,7 @@ class SolithHandler(BaseHTTPRequestHandler):
             return
         if result.status == "complete":
             session["response_id"] = result.response_id
-            session["updated"] = int(__import__("time").time())
+            session["updated"] = int(time.time())
             session["messages"].append({"role": "assistant", "content": result.answer,
                                         "reasoning": result.reasoning_summary,
                                         "usage": result.usage})
